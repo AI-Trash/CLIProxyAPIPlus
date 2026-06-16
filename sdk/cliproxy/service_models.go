@@ -201,6 +201,8 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 		models = registry.GetCodeBuddyModels()
 	case "qoder":
 		models = executor.FetchQoderModels(ctx, a, s.cfg)
+	case "commandcode":
+		models = registry.GetCommandCodeModels()
 	case "xai":
 		models = registry.GetXAIModels()
 		if entry := resolveConfigXAIKeyForConfig(cfg, a); entry != nil {

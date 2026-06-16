@@ -425,6 +425,8 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 		s.registerExecutor(executor.NewGitLabExecutor(cfg))
 	case "qoder":
 		s.registerExecutor(executor.NewQoderExecutor(cfg))
+	case "commandcode":
+		s.registerExecutor(executor.NewCommandCodeExecutor(cfg))
 	case "xai":
 		if !forceReplace {
 			existingExecutor, hasExecutor := s.ownedExecutor("xai")
