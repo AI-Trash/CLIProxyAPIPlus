@@ -139,6 +139,8 @@ func TestIsOneShotCommandMode(t *testing.T) {
 		{name: "codex device login", opts: commandModeOptions{codexDeviceLogin: true}, want: true},
 		{name: "claude login", opts: commandModeOptions{claudeLogin: true}, want: true},
 		{name: "kilo login", opts: commandModeOptions{kiloLogin: true}, want: true},
+		{name: "commandcode login", opts: commandModeOptions{commandcodeLogin: true}, want: true},
+		{name: "commandcode import", opts: commandModeOptions{commandcodeImport: "auth.json"}, want: true},
 		{name: "iflow oauth login", opts: commandModeOptions{iflowLogin: true}, want: true},
 		{name: "iflow cookie login", opts: commandModeOptions{iflowCookie: true}, want: true},
 		{name: "gitlab oauth login", opts: commandModeOptions{gitlabLogin: true}, want: true},

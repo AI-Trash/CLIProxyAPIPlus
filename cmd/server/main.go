@@ -92,6 +92,8 @@ type commandModeOptions struct {
 	codexDeviceLogin   bool
 	claudeLogin        bool
 	kiloLogin          bool
+	commandcodeLogin   bool
+	commandcodeImport  string
 	iflowLogin         bool
 	iflowCookie        bool
 	gitlabLogin        bool
@@ -125,6 +127,8 @@ func isOneShotCommandMode(opts commandModeOptions) bool {
 		opts.codexDeviceLogin ||
 		opts.claudeLogin ||
 		opts.kiloLogin ||
+		opts.commandcodeLogin ||
+		strings.TrimSpace(opts.commandcodeImport) != "" ||
 		opts.iflowLogin ||
 		opts.iflowCookie ||
 		opts.gitlabLogin ||
@@ -197,6 +201,8 @@ func run() (exitStatus int) {
 	var codexDeviceLogin bool
 	var claudeLogin bool
 	var kiloLogin bool
+	var commandcodeLogin bool
+	var commandcodeImport string
 	var iflowLogin bool
 	var iflowCookie bool
 	var gitlabLogin bool
@@ -255,6 +261,8 @@ func run() (exitStatus int) {
 		codexDeviceLogin:            &codexDeviceLogin,
 		claudeLogin:                 &claudeLogin,
 		kiloLogin:                   &kiloLogin,
+		commandcodeLogin:            &commandcodeLogin,
+		commandcodeImport:           &commandcodeImport,
 		iflowLogin:                  &iflowLogin,
 		iflowCookie:                 &iflowCookie,
 		gitlabLogin:                 &gitlabLogin,
@@ -795,6 +803,8 @@ func run() (exitStatus int) {
 		codexDeviceLogin:   codexDeviceLogin,
 		claudeLogin:        claudeLogin,
 		kiloLogin:          kiloLogin,
+		commandcodeLogin:   commandcodeLogin,
+		commandcodeImport:  commandcodeImport,
 		iflowLogin:         iflowLogin,
 		iflowCookie:        iflowCookie,
 		gitlabLogin:        gitlabLogin,
@@ -895,6 +905,10 @@ func run() (exitStatus int) {
 		cmd.DoClaudeLogin(cfg, options)
 	} else if kiloLogin {
 		cmd.DoKiloLogin(cfg, options)
+	} else if commandcodeLogin {
+		cmd.DoCommandCodeLogin(cfg, options)
+	} else if commandcodeImport != "" {
+		cmd.DoCommandCodeImport(cfg, commandcodeImport)
 	} else if iflowLogin {
 		cmd.DoIFlowLogin(cfg, options)
 	} else if iflowCookie {
@@ -1195,6 +1209,8 @@ type serverFlagPointers struct {
 	codexDeviceLogin            *bool
 	claudeLogin                 *bool
 	kiloLogin                   *bool
+	commandcodeLogin            *bool
+	commandcodeImport           *string
 	iflowLogin                  *bool
 	iflowCookie                 *bool
 	gitlabLogin                 *bool
@@ -1253,6 +1269,8 @@ func newDiscardServerFlagPointers() *serverFlagPointers {
 		codexDeviceLogin:            new(bool),
 		claudeLogin:                 new(bool),
 		kiloLogin:                   new(bool),
+		commandcodeLogin:            new(bool),
+		commandcodeImport:           new(string),
 		iflowLogin:                  new(bool),
 		iflowCookie:                 new(bool),
 		gitlabLogin:                 new(bool),
@@ -1311,6 +1329,8 @@ func registerServerFlags(fs *flag.FlagSet, opts *serverFlagPointers) {
 	fs.BoolVar(opts.codexDeviceLogin, "codex-device-login", false, "Login to Codex using device code flow")
 	fs.BoolVar(opts.claudeLogin, "claude-login", false, "Login to Claude using OAuth")
 	fs.BoolVar(opts.kiloLogin, "kilo-login", false, "Login to Kilo AI using device flow")
+	fs.BoolVar(opts.commandcodeLogin, "commandcode-login", false, "Login to Command Code using API key")
+	fs.StringVar(opts.commandcodeImport, "commandcode-import", "", "Import Command Code auth from native CLI auth.json file path")
 	fs.BoolVar(opts.iflowLogin, "iflow-login", false, "Login to iFlow using OAuth")
 	fs.BoolVar(opts.iflowCookie, "iflow-cookie", false, "Login to iFlow using Cookie")
 	fs.BoolVar(opts.gitlabLogin, "gitlab-login", false, "Login to GitLab Duo using OAuth")
