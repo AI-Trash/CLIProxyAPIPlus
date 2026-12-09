@@ -1626,7 +1626,7 @@ plugins:
 
 # Command Code (API key-based)
 # Command Code provides AI models via its own API at https://api.commandcode.ai.
-# It uses the /alpha/generate private protocol (the same one used by the CLI).
+# It uses the /v1/generate private protocol (the same one used by the CLI).
 #
 # Go plan ($1/mo): open-source models only. Pro+ plans: premium models included.
 # See https://commandcode.ai/docs/resources/pricing-limits for full model list.
@@ -1637,8 +1637,8 @@ plugins:
 #   3. Or manually create a JSON file in the auths/ directory:
 #      {"type": "commandcode", "api_key": "cc_...", "email": "user@example.com"}
 #
-# Model aliases (synced from command-code@1.91.1).
-# name  = upstream / registry id (canonical wire form sent to /alpha/generate)
+# Model aliases (synced from command-code@1.96.1).
+# name  = upstream / registry id (canonical wire form sent to /v1/generate)
 # alias = client-facing short name
 # Claude/GPT bare ids are already the wire form; aliases mainly shorten
 # org/name gateway ids and dated haiku, and accept legacy billing prefixes.
@@ -1733,6 +1733,8 @@ plugins:
 #       alias: "glm-5.3-flash"
 #     - name: "z-ai/glm-5.3-flashx"
 #       alias: "glm-5.3-flashx"
+#     - name: "zai-org/GLM-5.4"
+#       alias: "glm-5.4"
 #     - name: "zai-org/GLM-5.3"
 #       alias: "glm-5.3"
 #     - name: "zai-org/GLM-5.2"
@@ -1750,6 +1752,8 @@ plugins:
 #       alias: "minimax-m2.7"
 #     - name: "MiniMaxAI/MiniMax-M2.5"
 #       alias: "minimax-m2.5"
+#     - name: "minimax/minimax-m4"
+#       alias: "minimax-m4"
 #     - name: "minimax/minimax-m3.1-flash"
 #       alias: "minimax-m3.1-flash"
 #     ── MiMo (Go-plan) ──
@@ -1788,8 +1792,8 @@ plugins:
 #     - name: "Qwen/Qwen3.6-Plus"
 #       alias: "qwen-3.6-plus"
 #     ── StepFun (Go-plan) ──
-#     - name: "stepfun/Step-5-Preview"
-#       alias: "step-5-preview"
+#     - name: "stepfun/Step-5"
+#       alias: "step-5"
 #     - name: "stepfun/Step-3.7-Flash"
 #       alias: "step-3.7-flash"
 #     - name: "stepfun/Step-3.5-Flash"
@@ -1814,9 +1818,15 @@ plugins:
 #     ── Stealth ──
 #     - name: "stealth/glyph-cluster:free"
 #       alias: "glyph-cluster"
+#     - name: "stealth/tinsel-alpha:free"
+#       alias: "tinsel-alpha"
+#     - name: "stealth/crux-alpha:free"
+#       alias: "crux-alpha"
 #     ── Gemini (Pro+ plans) ──
 #     - name: "google/gemini-4-carbon"
 #       alias: "gemini-4-carbon"
+#     - name: "google/gemini-4-neon"
+#       alias: "gemini-4-neon"
 #     - name: "google/gemini-4-argon"
 #       alias: "gemini-4-argon"
 #     - name: "google/gemini-3.8-flash"
@@ -1846,10 +1856,14 @@ plugins:
 #       alias: "inkling"
 #     - name: "thinkingmachines/inkling-small"
 #       alias: "inkling-small"
-#     - name: "thinkingmachines/inkling-2-small:free"
+#     - name: "thinkingmachines/inkling-2-mini"
+#       alias: "inkling-2-mini"
+#     - name: "thinkingmachines/inkling-2-small"
 #       alias: "inkling-2-small"
-#     - name: "recursive/flint-v1.0:free"
+#     - name: "recursive/flint-v1.1:free"
 #       alias: "flint"
+#     - name: "reflection/beam-contributor:free"
+#       alias: "beam-contributor"
 #     - name: "inclusionai/ling-3.1-flash"
 #       alias: "ling-3.1-flash"
 #     - name: "inclusionai/ling-3.1-flash-1019"
@@ -1876,6 +1890,10 @@ plugins:
 #       alias: "grok-4.6"
 #     - name: "xai/grok-4.7"
 #       alias: "grok-4.7"
+#     - name: "amazon/ergo-1.0"
+#       alias: "ergo-1.0"
+#     - name: "subquadratic/subq-savant-1.4"
+#       alias: "subq-savant-1.4"
 
 # OpenAI compatibility providers
 # openai-compatibility:

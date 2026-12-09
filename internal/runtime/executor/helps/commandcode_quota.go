@@ -24,21 +24,21 @@ const commandCodeStudioHost = "https://commandcode.ai"
 
 // CommandCodeQuota is the aggregated quota snapshot returned by the management
 // quota endpoint. It mirrors the four endpoints combined by the official CLI's
-// fetchUsageData() — /alpha/whoami?limits=1, /alpha/billing/credits,
-// /alpha/billing/subscriptions and /alpha/usage/summary — plus the values the
+// fetchUsageData() — /v1/whoami?limits=1, /v1/billing/credits,
+// /v1/billing/subscriptions and /v1/usage/summary — plus the values the
 // CLI derives in projectUsageView().
 type CommandCodeQuota struct {
 	// Plan is the subscription plan resolved from the plan id.
 	Plan *CommandCodeQuotaPlan `json:"plan,omitempty"`
 	// Usage holds the derived credit totals and the consumption percentage.
 	Usage *CommandCodeQuotaUsage `json:"usage,omitempty"`
-	// Whoami is the /alpha/whoami payload (identity and org spend limits).
+	// Whoami is the /v1/whoami payload (identity and org spend limits).
 	Whoami *CommandCodeQuotaWhoami `json:"whoami,omitempty"`
-	// Credits is the /alpha/billing/credits payload (balances and window limits).
+	// Credits is the /v1/billing/credits payload (balances and window limits).
 	Credits *CommandCodeQuotaCredits `json:"credits,omitempty"`
-	// Subscription is the /alpha/billing/subscriptions payload.
+	// Subscription is the /v1/billing/subscriptions payload.
 	Subscription *CommandCodeQuotaSubscription `json:"subscription,omitempty"`
-	// Summary is the /alpha/usage/summary payload (spend for the period).
+	// Summary is the /v1/usage/summary payload (spend for the period).
 	Summary *CommandCodeQuotaSummary `json:"summary,omitempty"`
 	// Errors collects per-endpoint failures. The CLI treats them as non-fatal
 	// (safeUsageFetch) so a partial snapshot is still returned.
@@ -67,7 +67,7 @@ type CommandCodeQuotaUsage struct {
 	DaysLeft           *int    `json:"daysLeft,omitempty"`
 }
 
-// CommandCodeQuotaWhoami is the /alpha/whoami response. orgLimits is only
+// CommandCodeQuotaWhoami is the /v1/whoami response. orgLimits is only
 // populated when the request asks for limits.
 type CommandCodeQuotaWhoami struct {
 	Success   bool                            `json:"success"`
@@ -103,7 +103,7 @@ type CommandCodeQuotaOrgSpendLimit struct {
 	ResetAt       string  `json:"resetAt,omitempty"`
 }
 
-// CommandCodeQuotaCredits is the /alpha/billing/credits response.
+// CommandCodeQuotaCredits is the /v1/billing/credits response.
 type CommandCodeQuotaCredits struct {
 	Credits        CommandCodeQuotaCreditBalances  `json:"credits"`
 	WindowLimits   *CommandCodeQuotaWindowLimits   `json:"windowLimits,omitempty"`
@@ -144,7 +144,7 @@ type CommandCodeQuotaSandboxMinutes struct {
 	ResetAt      int64   `json:"resetAt,omitempty"`
 }
 
-// CommandCodeQuotaSubscription is the /alpha/billing/subscriptions response.
+// CommandCodeQuotaSubscription is the /v1/billing/subscriptions response.
 type CommandCodeQuotaSubscription struct {
 	Success bool                              `json:"success"`
 	Data    *CommandCodeQuotaSubscriptionData `json:"data,omitempty"`
@@ -161,7 +161,7 @@ type CommandCodeQuotaSubscriptionData struct {
 	CancelAtPeriodEnd  bool   `json:"cancelAtPeriodEnd,omitempty"`
 }
 
-// CommandCodeQuotaSummary is the /alpha/usage/summary response.
+// CommandCodeQuotaSummary is the /v1/usage/summary response.
 type CommandCodeQuotaSummary struct {
 	TotalCount            int64   `json:"totalCount"`
 	TotalCost             float64 `json:"totalCost"`
@@ -240,9 +240,9 @@ func commandCodePlanFor(planID string) (name string, monthlyCredits float64, ok 
 // FetchCommandCodeQuota aggregates the Command Code quota endpoints into one
 // snapshot.
 //
-// It mirrors fetchUsageData() in the official CLI: /alpha/whoami?limits=1
-// establishes the identity and org id, then /alpha/billing/credits,
-// /alpha/billing/subscriptions and /alpha/usage/summary supply the balances,
+// It mirrors fetchUsageData() in the official CLI: /v1/whoami?limits=1
+// establishes the identity and org id, then /v1/billing/credits,
+// /v1/billing/subscriptions and /v1/usage/summary supply the balances,
 // rolling window limits, plan and spend figures. Individual endpoint failures
 // are collected in Errors instead of failing the whole call, matching the
 // CLI's safeUsageFetch behaviour. An empty apiKey is the only hard error.
@@ -268,7 +268,7 @@ func FetchCommandCodeQuota(ctx context.Context, client *http.Client, baseURL, ap
 
 	// 1. Identity (and org id used to scope the remaining requests).
 	whoami, errWhoami := commandCodeGetJSON[CommandCodeQuotaWhoami](ctx, client, baseURL, apiKey,
-		"/alpha/whoami", url.Values{"limits": {"1"}})
+		"/v1/whoami", url.Values{"limits": {"1"}})
 	if errWhoami != nil {
 		record(errWhoami)
 	} else {
@@ -286,7 +286,7 @@ func FetchCommandCodeQuota(ctx context.Context, client *http.Client, baseURL, ap
 
 	// 2. Credit balances and rolling window limits.
 	credits, errCredits := commandCodeGetJSON[CommandCodeQuotaCredits](ctx, client, baseURL, apiKey,
-		"/alpha/billing/credits", scoped)
+		"/v1/billing/credits", scoped)
 	if errCredits != nil {
 		record(errCredits)
 	} else {
@@ -295,7 +295,7 @@ func FetchCommandCodeQuota(ctx context.Context, client *http.Client, baseURL, ap
 
 	// 3. Subscription (carries the billing period used to scope the summary).
 	subscription, errSubscription := commandCodeGetJSON[CommandCodeQuotaSubscription](ctx, client, baseURL, apiKey,
-		"/alpha/billing/subscriptions", scoped)
+		"/v1/billing/subscriptions", scoped)
 	if errSubscription != nil {
 		record(errSubscription)
 	} else {
@@ -313,7 +313,7 @@ func FetchCommandCodeQuota(ctx context.Context, client *http.Client, baseURL, ap
 		}
 	}
 	summary, errSummary := commandCodeGetJSON[CommandCodeQuotaSummary](ctx, client, baseURL, apiKey,
-		"/alpha/usage/summary", summaryParams)
+		"/v1/usage/summary", summaryParams)
 	if errSummary != nil {
 		record(errSummary)
 	} else {

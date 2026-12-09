@@ -194,19 +194,19 @@ func TestFetchCommandCodeQuota_AggregatesEndpointsAndScopesSummary(t *testing.T)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/whoami":
+		case "/v1/whoami":
 			if r.URL.Query().Get("limits") != "1" {
 				t.Errorf("whoami limits = %q, want 1", r.URL.Query().Get("limits"))
 			}
 			_, _ = w.Write([]byte(`{"success":true,"user":{"userName":"tester"},"org":{"id":"org_1","login":"acme"}}`))
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			if r.URL.Query().Get("orgId") != "org_1" {
 				t.Errorf("credits orgId = %q, want org_1", r.URL.Query().Get("orgId"))
 			}
 			_, _ = w.Write([]byte(`{"credits":{"monthlyCredits":5},"windowLimits":{"limited":true,"fiveHour":{"used":1,"cap":3,"resetAt":123}}}`))
-		case "/alpha/billing/subscriptions":
+		case "/v1/billing/subscriptions":
 			_, _ = w.Write([]byte(`{"success":true,"data":{"planId":"individual-go","status":"active","currentPeriodStart":"2026-09-01T00:00:00.000Z","currentPeriodEnd":"2099-10-01T00:00:00.000Z"}}`))
-		case "/alpha/usage/summary":
+		case "/v1/usage/summary":
 			if got := r.URL.Query().Get("since"); got != "2026-09-01T00:00:00.000Z" {
 				t.Errorf("summary since = %q, want billing period start", got)
 			}
@@ -241,7 +241,7 @@ func TestFetchCommandCodeQuota_AggregatesEndpointsAndScopesSummary(t *testing.T)
 
 func TestFetchCommandCodeQuota_CollectsPartialFailures(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/alpha/whoami" {
+		if r.URL.Path == "/v1/whoami" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"success":true}`))
 			return
@@ -277,7 +277,7 @@ func TestFetchCommandCodeQuota_RequiresAPIKey(t *testing.T) {
 func TestFetchCommandCodeQuota_DecodesSandboxAndWindowLimits(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/alpha/billing/credits" {
+		if r.URL.Path == "/v1/billing/credits" {
 			_, _ = w.Write([]byte(`{"credits":{"monthlyCredits":9},"sandboxAccess":true,"sandboxMinutes":{"limitMinutes":600,"usedMinutes":45,"resetAt":777},"windowLimits":{"limited":true,"exceeded":false,"weekly":{"used":2,"cap":6,"resetAt":888}}}`))
 			return
 		}

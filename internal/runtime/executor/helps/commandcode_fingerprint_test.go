@@ -167,7 +167,9 @@ func TestEnsureFingerprintRecorded_Sync(t *testing.T) {
 	ResetFingerprintCache()
 
 	var gotBody string
+	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
 		buf := make([]byte, 4096)
 		n, _ := r.Body.Read(buf)
 		gotBody = string(buf[:n])
@@ -177,6 +179,9 @@ func TestEnsureFingerprintRecorded_Sync(t *testing.T) {
 
 	if err := EnsureFingerprintRecorded(t.Context(), srv.URL, "sync-key"); err != nil {
 		t.Fatalf("EnsureFingerprintRecorded: %v", err)
+	}
+	if gotPath != "/v1/fingerprint/record" {
+		t.Errorf("fingerprint record path = %q, want /v1/fingerprint/record", gotPath)
 	}
 	if !strings.Contains(gotBody, `"thumbmark"`) {
 		t.Errorf("recorded body missing thumbmark: %s", gotBody)

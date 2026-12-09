@@ -516,7 +516,7 @@ func TestGetDevinModelsFallback(t *testing.T) {
 }
 
 // TestGetCommandCodeModelsCatalog pins the ids added by the
-// command-code@1.91.1 sync and the context windows the CLI catalog advertises.
+// command-code@1.96.1 sync and the context windows the CLI catalog advertises.
 func TestGetCommandCodeModelsCatalog(t *testing.T) {
 	models := GetCommandCodeModels()
 	if len(models) == 0 {
@@ -538,7 +538,7 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 	}
 
 	// Ids added in 1.74.2 (claude-sonnet-5-5, gpt-6.1-sol, V4.1 Flash Fast)
-	// must stay in the catalog, and the ids 1.91.1 added must be listed.
+	// must stay in the catalog, and the ids 1.96.1 added must be listed.
 	for _, id := range []string{
 		"claude-sonnet-5-5",
 		"gpt-6.1-sol",
@@ -565,10 +565,21 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		"tencent/hy4",
 		"tencent/hy4-flash",
 		"google/gemini-4-carbon",
-		"thinkingmachines/inkling-2-small:free",
-		"recursive/flint-v1.0:free",
 		"inclusionai/ling-3.1-flash-1019",
 		"meta/muse-ember",
+		// Added in 1.96.1.
+		"zai-org/GLM-5.4",
+		"minimax/minimax-m4",
+		"stepfun/Step-5",
+		"google/gemini-4-neon",
+		"thinkingmachines/inkling-2-mini",
+		"thinkingmachines/inkling-2-small",
+		"recursive/flint-v1.1:free",
+		"reflection/beam-contributor:free",
+		"stealth/tinsel-alpha:free",
+		"stealth/crux-alpha:free",
+		"amazon/ergo-1.0",
+		"subquadratic/subq-savant-1.4",
 	} {
 		if byID[id] == nil {
 			t.Errorf("expected %s in GetCommandCodeModels()", id)
@@ -597,13 +608,18 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		// Hidden as of 1.88.4 / 1.89.0.
 		"poolside/laguna-s-2.1-free",
 		"reflection/beam:free",
+		// Hidden as of 1.96.1 (Step-5, the paid inkling-2-small and
+		// flint-v1.1:free replaced them).
+		"stepfun/Step-5-Preview",
+		"thinkingmachines/inkling-2-small:free",
+		"recursive/flint-v1.0:free",
 	} {
 		if byID[id] != nil {
 			t.Errorf("hidden model %s should not be in GetCommandCodeModels()", id)
 		}
 	}
 
-	// Context windows advertised by the 1.91.1 CLI catalog.
+	// Context windows advertised by the 1.96.1 CLI catalog.
 	contexts := map[string]int{
 		"claude-sonnet-5-5":                      1000000,
 		"gpt-6.1-sol":                            1050000,
@@ -620,8 +636,18 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		"ornith/ornith-1.5-122b":                 262144,
 		"tencent/hy4":                            1024000,
 		"tencent/hy4-flash":                      1024000,
-		"thinkingmachines/inkling-2-small:free":  1048576,
-		"recursive/flint-v1.0:free":              262144,
+		"zai-org/GLM-5.4":                        1000000,
+		"minimax/minimax-m4":                     1000000,
+		"stepfun/Step-5":                         1000000,
+		"google/gemini-4-neon":                   1000000,
+		"thinkingmachines/inkling-2-mini":        1048576,
+		"thinkingmachines/inkling-2-small":       1000000,
+		"recursive/flint-v1.1:free":              262144,
+		"reflection/beam-contributor:free":       1048576,
+		"stealth/tinsel-alpha:free":              1048576,
+		"stealth/crux-alpha:free":                1048576,
+		"amazon/ergo-1.0":                        1048576,
+		"subquadratic/subq-savant-1.4":           4194304,
 		"moonshotai/Kimi-K3.1-Pro":               1048576,
 	}
 	for id, want := range contexts {
@@ -637,16 +663,19 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 	// Per-model output ceilings: only the catalog entries that advertise
 	// maxOutputTokens carry MaxCompletionTokens.
 	maxOut := map[string]int{
-		"z-ai/glm-5.3-flash":                    131072,
-		"z-ai/glm-5.3-flashx":                   131072,
-		"Qwen/Qwen3.8-Omni-Flash":               131072,
-		"Qwen/Qwen3.8-Max-Prime":                131072,
-		"Qwen/Qwen3.8-27B":                      32768,
-		"mistral/mistral-large-4":               262144,
-		"inclusionai/ling-3.1-flash":            32768,
-		"inclusionai/ling-3.1-flash-1019":       262144,
-		"stealth/glyph-cluster:free":            256000,
-		"thinkingmachines/inkling-2-small:free": 131072,
+		"z-ai/glm-5.3-flash":               131072,
+		"z-ai/glm-5.3-flashx":              131072,
+		"Qwen/Qwen3.8-Omni-Flash":          131072,
+		"Qwen/Qwen3.8-Max-Prime":           131072,
+		"Qwen/Qwen3.8-27B":                 32768,
+		"mistral/mistral-large-4":          262144,
+		"inclusionai/ling-3.1-flash":       32768,
+		"inclusionai/ling-3.1-flash-1019":  262144,
+		"stealth/glyph-cluster:free":       256000,
+		"zai-org/GLM-5.4":                  128000,
+		"thinkingmachines/inkling-2-small": 128000,
+		"reflection/beam-contributor:free": 131072,
+		"amazon/ergo-1.0":                  131072,
 	}
 	for id, want := range maxOut {
 		info := byID[id]
@@ -659,7 +688,7 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		}
 	}
 	// Entries without a catalog maxOutputTokens must not invent one.
-	for _, id := range []string{"claude-sonnet-5", "deepseek/deepseek-v4.1-flash", "gpt-5.5", "Qwen/Qwen4-Max"} {
+	for _, id := range []string{"claude-sonnet-5", "deepseek/deepseek-v4.1-flash", "gpt-5.5", "Qwen/Qwen4-Max", "minimax/minimax-m4", "stepfun/Step-5"} {
 		if info := byID[id]; info != nil && info.MaxCompletionTokens != 0 {
 			t.Errorf("%s MaxCompletionTokens = %d, want 0 (catalog advertises null)", id, info.MaxCompletionTokens)
 		}

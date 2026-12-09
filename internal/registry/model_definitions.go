@@ -428,20 +428,21 @@ func upsertModelInfos(models []*ModelInfo, extras ...*ModelInfo) []*ModelInfo {
 }
 
 // GetCommandCodeModels returns the available model definitions for Command Code.
-// Synced from command-code@1.91.1 (npm): the embedded model catalog
+// Synced from command-code@1.96.1 (npm): the embedded model catalog
 // (the known-id Set / reasoning-effort Map derived from it) plus the generated
 // knowledge reference dist/bundled/command-code-knowledge/reference/models.md.
 //
-// IDs are the CLI canonical wire form used in /alpha/generate params.model:
+// IDs are the CLI canonical wire form used in /v1/generate params.model:
 // bare Anthropic/OpenAI names (claude-*, gpt-*), org/name for gateway models.
 // Hidden catalog entries (MiniMaxAI/MiniMax-M3-Free, minimax/minimax-m3-free,
 // minimax/minimax-m3.1-flash:free, minimax/minimax-m2.7-free,
 // meituan/LongCat-2.0:free, tencent/Hy3, inclusionai/ling-3.1-flash:free,
 // inclusionai/ling-3.1-flash-1019:free, ornith/ornith-1.5-122b:free,
 // xiaomi/mimo-v2.5, xiaomi/mimo-v2.5-pro, poolside/laguna-s-2.1-free,
-// reflection/beam:free, and the retired stealth preview models
-// stealth/space-bunny-alpha, stealth/pixel-canary, stealth/crouton-alpha)
-// are omitted.
+// reflection/beam:free, stepfun/Step-5-Preview,
+// thinkingmachines/inkling-2-small:free, recursive/flint-v1.0:free, and the
+// retired stealth preview models stealth/space-bunny-alpha,
+// stealth/pixel-canary, stealth/crouton-alpha) are omitted.
 func GetCommandCodeModels() []*ModelInfo {
 	now := int64(1732752000)
 	ep := []string{"/chat/completions", "/responses"}
@@ -455,7 +456,7 @@ func GetCommandCodeModels() []*ModelInfo {
 	}
 	// ccCapped is cc for the catalog entries that advertise maxOutputTokens:
 	// the CLI clamps the request's max_tokens to that value before posting to
-	// /alpha/generate, so the proxy advertises the same ceiling.
+	// /v1/generate, so the proxy advertises the same ceiling.
 	ccCapped := func(id, display, desc string, ctxLen, maxOut int) *ModelInfo {
 		info := cc(id, display, desc, ctxLen)
 		info.MaxCompletionTokens = maxOut
@@ -506,6 +507,7 @@ func GetCommandCodeModels() []*ModelInfo {
 		cc("moonshotai/Kimi-K2.5", "Kimi K2.5", "Moonshot Kimi K2.5 via Command Code", 256000),
 		ccCapped("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "Zhipu GLM-5.3 Flash via Command Code", 1048576, 131072),
 		ccCapped("z-ai/glm-5.3-flashx", "GLM-5.3 FlashX", "Zhipu GLM-5.3 FlashX via Command Code", 1000000, 131072),
+		ccCapped("zai-org/GLM-5.4", "GLM-5.4", "Zhipu GLM-5.4 via Command Code", 1000000, 128000),
 		cc("zai-org/GLM-5.3", "GLM-5.3", "Zhipu GLM-5.3 via Command Code", 1000000),
 		cc("zai-org/GLM-5.2", "GLM-5.2", "Zhipu GLM-5.2 via Command Code", 1000000),
 		cc("zai-org/GLM-5.2-Fast", "GLM-5.2 Fast", "Zhipu GLM-5.2 Fast via Command Code", 1000000),
@@ -514,6 +516,7 @@ func GetCommandCodeModels() []*ModelInfo {
 		cc("MiniMaxAI/MiniMax-M3", "MiniMax M3", "MiniMax M3 via Command Code", 1000000),
 		cc("MiniMaxAI/MiniMax-M2.7", "MiniMax M2.7", "MiniMax M2.7 via Command Code", 200000),
 		cc("MiniMaxAI/MiniMax-M2.5", "MiniMax M2.5", "MiniMax M2.5 via Command Code", 200000),
+		cc("minimax/minimax-m4", "MiniMax M4", "MiniMax M4 via Command Code", 1000000),
 		cc("minimax/minimax-m3.1-flash", "MiniMax M3.1 Flash", "MiniMax M3.1 Flash via Command Code", 1000000),
 		cc("xiaomi/mimo-v2.6-pro", "MiMo V2.6 Pro", "Xiaomi MiMo V2.6 Pro via Command Code", 1048576),
 		cc("xiaomi/mimo-v2.6-pro-ultraspeed", "MiMo V2.6 Pro UltraSpeed", "Xiaomi MiMo V2.6 Pro UltraSpeed via Command Code", 1048576),
@@ -532,7 +535,7 @@ func GetCommandCodeModels() []*ModelInfo {
 		cc("Qwen/Qwen3.7-Plus", "Qwen 3.7 Plus", "Qwen 3.7 Plus via Command Code", 1000000),
 		cc("Qwen/Qwen3.7-Flash", "Qwen 3.7 Flash", "Qwen 3.7 Flash via Command Code", 1000000),
 		cc("meituan/LongCat-2.0", "LongCat 2.0", "Meituan LongCat 2.0 via Command Code", 1048576),
-		cc("stepfun/Step-5-Preview", "Step 5 Preview", "StepFun Step 5 Preview via Command Code", 1000000),
+		cc("stepfun/Step-5", "Step 5", "StepFun Step 5 via Command Code", 1000000),
 		cc("stepfun/Step-3.7-Flash", "Step 3.7 Flash", "StepFun Step 3.7 Flash via Command Code", 256000),
 		cc("stepfun/Step-3.5-Flash", "Step 3.5 Flash", "StepFun Step 3.5 Flash via Command Code", 262144),
 		cc("tencent/hy4", "Tencent Hy4", "Tencent Hy4 via Command Code", 1024000),
@@ -543,8 +546,9 @@ func GetCommandCodeModels() []*ModelInfo {
 		// The stealth preview models the CLI used to expose alongside these
 		// (space-bunny-alpha, pixel-canary, crouton-alpha) are hidden.
 		// cat-jam was dropped in 1.88.0; beam and laguna were hidden in 1.89.x.
-		// glyph-cluster is the remaining stealth entry.
+		// glyph-cluster remains, joined in 1.96.1 by tinsel-alpha and crux-alpha.
 		cc("google/gemini-4-carbon", "Gemini 4 Carbon", "Google Gemini 4 Carbon via Command Code", 1000000),
+		cc("google/gemini-4-neon", "Gemini 4 Neon", "Google Gemini 4 Neon via Command Code", 1000000),
 		cc("google/gemini-4-argon", "Gemini 4 Argon", "Google Gemini 4 Argon via Command Code", 1000000),
 		cc("google/gemini-3.8-flash", "Gemini 3.8 Flash", "Google Gemini 3.8 Flash via Command Code", 1000000),
 		cc("google/gemini-3.7-flash", "Gemini 3.7 Flash", "Google Gemini 3.7 Flash via Command Code", 1048576),
@@ -557,14 +561,18 @@ func GetCommandCodeModels() []*ModelInfo {
 		cc("nvidia/nemotron-3.5-super-vl", "Nemotron 3.5 Super VL", "NVIDIA Nemotron 3.5 Super VL via Command Code", 262144),
 		cc("thinkingmachines/inkling", "Inkling", "Thinking Machines Inkling via Command Code", 256000),
 		cc("thinkingmachines/inkling-small", "Inkling Small", "Thinking Machines Inkling Small via Command Code", 1000000),
-		ccCapped("thinkingmachines/inkling-2-small:free", "Inkling 2 Small", "Thinking Machines Inkling 2 Small (free) via Command Code", 1048576, 131072),
-		cc("recursive/flint-v1.0:free", "Flint", "Recursive Flint (free) via Command Code", 262144),
+		cc("thinkingmachines/inkling-2-mini", "Inkling 2 Mini", "Thinking Machines Inkling 2 Mini via Command Code", 1048576),
+		ccCapped("thinkingmachines/inkling-2-small", "Inkling 2 Small", "Thinking Machines Inkling 2 Small via Command Code", 1000000, 128000),
+		cc("recursive/flint-v1.1:free", "Flint 1.1", "Recursive Flint 1.1 (free) via Command Code", 262144),
+		ccCapped("reflection/beam-contributor:free", "Beam 1.0 Contributor", "Reflection Beam 1.0 Contributor (free) via Command Code", 1048576, 131072),
 		ccCapped("mistral/mistral-large-4", "Mistral Large 4", "Mistral Large 4 via Command Code", 524288, 262144),
 		// Ling 3.0 and the free Ling 3.1 variants are hidden; Ling 3.1 Flash
 		// and Ling 3.1 Flash 1019 are paid Go-plan models.
 		ccCapped("inclusionai/ling-3.1-flash", "Ling 3.1 Flash", "InclusionAI Ling 3.1 Flash via Command Code", 262144, 32768),
 		ccCapped("inclusionai/ling-3.1-flash-1019", "Ling 3.1 Flash 1019", "InclusionAI Ling 3.1 Flash 1019 via Command Code", 1000000, 262144),
 		ccCapped("stealth/glyph-cluster:free", "Glyph Cluster", "Stealth Glyph Cluster (free) via Command Code", 256000, 256000),
+		cc("stealth/tinsel-alpha:free", "Tinsel Alpha", "Stealth Tinsel Alpha (free) via Command Code", 1048576),
+		cc("stealth/crux-alpha:free", "Crux Alpha", "Stealth Crux Alpha (free) via Command Code", 1048576),
 		cc("meta/muse-spark-1.1", "Muse Spark 1.1", "Meta Muse Spark 1.1 via Command Code", 1048576),
 		cc("meta/muse-spark-1.2", "Muse Spark 1.2", "Meta Muse Spark 1.2 via Command Code", 1048576),
 		cc("meta/muse-spark-1.2-contributor", "Muse Spark 1.2 Contributor", "Meta Muse Spark 1.2 Contributor via Command Code", 1048576),
@@ -576,6 +584,8 @@ func GetCommandCodeModels() []*ModelInfo {
 		cc("xai/grok-4.5", "Grok 4.5", "xAI Grok 4.5 via Command Code", 500000),
 		cc("xai/grok-4.6", "Grok 4.6", "xAI Grok 4.6 via Command Code", 500000),
 		cc("xai/grok-4.7", "Grok 4.7", "xAI Grok 4.7 via Command Code", 500000),
+		ccCapped("amazon/ergo-1.0", "Ergo 1.0", "Amazon Ergo 1.0 via Command Code", 1048576, 131072),
+		cc("subquadratic/subq-savant-1.4", "SubQ Savant 1.4", "Subquadratic SubQ Savant 1.4 via Command Code", 4194304),
 	}
 }
 
