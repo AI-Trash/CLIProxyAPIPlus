@@ -472,7 +472,7 @@ func DoCommandCodeImport(cfg *config.Config, nativePath string) {
 		fmt.Printf("Upstream OAuth provider: %s\n", oauthProvider)
 	} else {
 		fmt.Println("WARNING: No upstream OAuth tokens found. You may need to run 'cmdc' and set up a provider first.")
-		fmt.Println("The /alpha/generate endpoint may require upstream OAuth tokens (x-oauth-token header).")
+		fmt.Println("The /v1/generate endpoint may require upstream OAuth tokens (x-oauth-token header).")
 	}
 }
 
@@ -858,7 +858,7 @@ func validateCommandCodeAPIKey(apiKey string, _ *config.Config) error {
 	baseURL := "https://api.commandcode.ai"
 	client := &http.Client{Timeout: 15 * time.Second}
 
-	req, err := http.NewRequest(http.MethodGet, baseURL+"/alpha/whoami", nil)
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/whoami", nil)
 	if err != nil {
 		return fmt.Errorf("failed to create validation request: %w", err)
 	}

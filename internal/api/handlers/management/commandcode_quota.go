@@ -21,8 +21,8 @@ import (
 //   - auth_index: The credential "auth_index" from GET /v0/management/auth-files.
 //     If omitted, the first available Command Code credential is used.
 //
-// The snapshot combines /alpha/whoami?limits=1, /alpha/billing/credits,
-// /alpha/billing/subscriptions and /alpha/usage/summary — the same endpoints
+// The snapshot combines /v1/whoami?limits=1, /v1/billing/credits,
+// /v1/billing/subscriptions and /v1/usage/summary — the same endpoints
 // the official CLI reads for its /usage view — plus derived credit totals and
 // the consumption percentage. Per-endpoint failures are reported in "errors"
 // while the remaining sections are still returned.

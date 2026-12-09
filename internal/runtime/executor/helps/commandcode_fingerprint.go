@@ -19,19 +19,19 @@ import (
 // CCCLIVersion is the official command-code CLI version we fingerprint as.
 // Keep this in lockstep with https://www.npmjs.com/package/command-code (latest).
 // Used for x-command-code-version on generate, fingerprint/record, and login.
-// Synced from command-code@1.91.1 (package.json version, createApiClient
+// Synced from command-code@1.96.1 (package.json version, createApiClient
 // cliVersion).
-const CCCLIVersion = "1.91.1"
+const CCCLIVersion = "1.96.1"
 
 // ccFingerprintSalt is the device-fingerprint salt embedded in the official
 // command-code CLI (>=0.40.x). It is publicly visible in the npm bundle and
 // is required to compute a thumbmark that the server can verify against
-// incoming /alpha/fingerprint/record submissions.
-// Verified against command-code@1.91.1 dist/cli.mjs ("command-code:device-fingerprint:v1",
+// incoming /v1/fingerprint/record submissions.
+// Verified against command-code@1.96.1 dist/cli.mjs ("command-code:device-fingerprint:v1",
 // unchanged since 0.40.x; collectorVersion is still 1).
 const ccFingerprintSalt = "command-code:device-fingerprint:v1"
 
-// ccFingerprint is the payload posted to /alpha/fingerprint/record. The
+// ccFingerprint is the payload posted to /v1/fingerprint/record. The
 // structure mirrors buildMachineFingerprint() in the official CLI.
 type ccFingerprint struct {
 	Thumbmark  string                 `json:"thumbmark"`
@@ -482,11 +482,11 @@ func buildSessionContext(signals ccSignals) *ccSessionContext {
 }
 
 // RecordFingerprintIfNeeded posts the device fingerprint to
-// /alpha/fingerprint/record once per (baseURL, apiKey) pair. The official CLI
+// /v1/fingerprint/record once per (baseURL, apiKey) pair. The official CLI
 // performs this in the background at startup; we replicate that pattern with
 // best-effort semantics — failures are swallowed and never block chat calls.
 //
-// The fingerprint is recorded before the first /alpha/generate call. The
+// The fingerprint is recorded before the first /v1/generate call. The
 // chat goroutine fires the request and proceeds without waiting; the record
 // happens asynchronously so chat latency is unaffected.
 func RecordFingerprintIfNeeded(baseURL, apiKey string) {
@@ -508,7 +508,7 @@ func RecordFingerprintIfNeeded(baseURL, apiKey string) {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(bgCtx, http.MethodPost,
-			strings.TrimRight(baseURL, "/")+"/alpha/fingerprint/record", bytes.NewReader(body))
+			strings.TrimRight(baseURL, "/")+"/v1/fingerprint/record", bytes.NewReader(body))
 		if err != nil {
 			return
 		}
@@ -527,7 +527,7 @@ func RecordFingerprintIfNeeded(baseURL, apiKey string) {
 }
 
 // applyFingerprintHeaders sets the same headers the official CLI attaches to
-// /alpha/fingerprint/record (recordCliFingerprint in command-code@1.91.1).
+// /v1/fingerprint/record (recordCliFingerprint in command-code@1.96.1).
 // Keys are stored lowercase to match Node fetch/undici over HTTP/1.1.
 func applyFingerprintHeaders(req *http.Request, apiKey string) {
 	setLower := func(key, value string) {
@@ -561,7 +561,7 @@ func EnsureFingerprintRecorded(ctx context.Context, baseURL, apiKey string) erro
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(baseURL, "/")+"/alpha/fingerprint/record", bytes.NewReader(body))
+		strings.TrimRight(baseURL, "/")+"/v1/fingerprint/record", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

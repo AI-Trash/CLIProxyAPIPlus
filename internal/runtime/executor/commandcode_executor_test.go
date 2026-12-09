@@ -81,7 +81,7 @@ func TestCommandCodeExecutor_ExecuteStream_CodexResponseFormat(t *testing.T) {
 }
 
 func TestCommandCodeExecutor_ExecuteStream_OpenAIFormatReasoning(t *testing.T) {
-	// command-code@1.91.1 stream events: reasoning-start/delta/end + text-delta + finish
+	// command-code@1.96.1 stream events: reasoning-start/delta/end + text-delta + finish
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Write([]byte(`{"type":"reasoning-start"}` + "\n"))
@@ -355,7 +355,7 @@ func TestCommandCodeExecutor_ExecuteStream_ClaudeFormat(t *testing.T) {
 
 func TestCommandCodeExecutor_Execute_NonStreamResponsesFormat(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// /alpha/generate is streaming-only; Execute() always opens a streaming
+		// /v1/generate is streaming-only; Execute() always opens a streaming
 		// request and aggregates events internally.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Write([]byte(`{"type":"text-delta","text":"Hello world"}` + "\n"))
@@ -395,7 +395,7 @@ func TestCommandCodeExecutor_Execute_NonStreamResponsesFormat(t *testing.T) {
 }
 
 func TestCommandCodeExecutor_ExecuteStream_RawFinishReasonAndCacheWrite(t *testing.T) {
-	// command-code@1.91.1: finish event may carry rawFinishReason instead of
+	// command-code@1.96.1: finish event may carry rawFinishReason instead of
 	// finishReason, and inputTokenDetails.cacheWriteTokens.
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -501,7 +501,7 @@ func TestCommandCodeExecutor_buildRequestBody(t *testing.T) {
 			name:      "openai tools passed through",
 			payload:   `{"model":"test","messages":[{"role":"user","content":"inspect"}],"stream":true,"tools":[{"type":"function","function":{"name":"list_files","description":"List files","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}],"tool_choice":"auto","parallel_tool_calls":true}`,
 			srcFormat: "openai",
-			// command-code@1.91.1 toWireTools: {name, description, input_schema} only (no type:function)
+			// command-code@1.96.1 toWireTools: {name, description, input_schema} only (no type:function)
 			contains: []string{
 				`"name":"list_files"`,
 				`"description":"List files"`,
@@ -563,12 +563,14 @@ func TestCommandCodeExecutor_buildRequestBody(t *testing.T) {
 		},
 		{
 			name:        "reasoning_effort none omitted",
+			model:       "claude-sonnet-5",
 			payload:     `{"model":"test","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none","stream":true}`,
 			srcFormat:   "openai",
 			notContains: []string{`"reasoning_effort"`},
 		},
 		{
 			name:        "responses reasoning effort none omitted",
+			model:       "claude-sonnet-5",
 			payload:     `{"model":"test","input":"hi","reasoning":{"effort":"none"},"instructions":"title","stream":true}`,
 			srcFormat:   "openai-response",
 			notContains: []string{`"reasoning_effort"`},
@@ -615,6 +617,36 @@ func TestCommandCodeExecutor_buildRequestBody(t *testing.T) {
 			contains:    []string{`"model":"meta/muse-spark-1.2-contributor"`},
 			notContains: []string{`"reasoning_effort"`, `(none)`},
 		},
+		{
+			name:        "model suffix off on MiMo sends reasoning_effort off",
+			model:       "xiaomi/mimo-v2.6-pro(off)",
+			payload:     `{"model":"xiaomi/mimo-v2.6-pro(off)","messages":[{"role":"user","content":"hi"}],"stream":true}`,
+			srcFormat:   "openai",
+			contains:    []string{`"model":"xiaomi/mimo-v2.6-pro"`, `"reasoning_effort":"off"`},
+			notContains: []string{`(off)`},
+		},
+		{
+			name:      "reasoning_effort none on MiMo sends reasoning_effort off",
+			model:     "xiaomi/mimo-v2.6-flash",
+			payload:   `{"model":"xiaomi/mimo-v2.6-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none","stream":true}`,
+			srcFormat: "openai",
+			contains:  []string{`"reasoning_effort":"off"`},
+		},
+		{
+			name:      "reasoning_effort off on DeepSeek sends reasoning_effort off",
+			model:     "deepseek/deepseek-v4.1-flash",
+			payload:   `{"model":"deepseek/deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"off","stream":true}`,
+			srcFormat: "openai",
+			contains:  []string{`"reasoning_effort":"off"`},
+		},
+		{
+			name:        "model suffix off on a model without an off effort omits reasoning_effort",
+			model:       "claude-sonnet-5(off)",
+			payload:     `{"model":"claude-sonnet-5(off)","messages":[{"role":"user","content":"hi"}],"stream":true}`,
+			srcFormat:   "openai",
+			contains:    []string{`"model":"claude-sonnet-5"`},
+			notContains: []string{`"reasoning_effort"`, `(off)`},
+		},
 	}
 
 	for _, tt := range tests {
@@ -654,7 +686,7 @@ func TestClampCommandCodeMaxTokens(t *testing.T) {
 		maxTokens int64
 		want      int64
 	}{
-		// The /alpha/generate schema caps params.max_tokens at 200000; a
+		// The /v1/generate schema caps params.max_tokens at 200000; a
 		// Codex-style max_output_tokens of 384000 must be clamped, not sent.
 		{"oversized request clamped to schema ceiling", "deepseek/deepseek-v4.1-flash", 384000, ccMaxOutputTokens},
 		{"exactly at the ceiling is preserved", "deepseek/deepseek-v4.1-flash", 200000, 200000},
@@ -663,6 +695,7 @@ func TestClampCommandCodeMaxTokens(t *testing.T) {
 		{"model cap wins over schema ceiling", "Qwen/Qwen3.8-27B", 384000, 32768},
 		{"model cap leaves smaller requests alone", "Qwen/Qwen3.8-27B", 4096, 4096},
 		{"model cap is exact at the boundary", "z-ai/glm-5.3-flash", 131072, 131072},
+		{"GLM-5.4 cap clamps below the schema ceiling", "zai-org/GLM-5.4", 384000, 128000},
 		// mistral-large-4 advertises 262144, above the schema ceiling, so the
 		// schema ceiling is the effective limit.
 		{"schema ceiling wins over a higher model cap", "mistral/mistral-large-4", 384000, ccMaxOutputTokens},
@@ -687,7 +720,7 @@ func TestClampCommandCodeMaxTokens(t *testing.T) {
 
 // TestCommandCodeExecutor_buildRequestBody_MaxTokensClamp reproduces the
 // reported failure: a /v1/responses client sending max_output_tokens=384000
-// reached /alpha/generate unclamped and was rejected with
+// reached /v1/generate unclamped and was rejected with
 // 'Too big: expected number to be <=200000 at "params.max_tokens"'.
 func TestCommandCodeExecutor_buildRequestBody_MaxTokensClamp(t *testing.T) {
 	exec := NewCommandCodeExecutor(&config.Config{})
@@ -798,8 +831,18 @@ func TestCanonicalizeCommandCodeModel(t *testing.T) {
 		{"ornith/ornith-1.5-122b", "ornith/ornith-1.5-122b"},
 		{"moonshotai/Kimi-K3.1-Pro", "moonshotai/Kimi-K3.1-Pro"},
 		{"tencent/hy4", "tencent/hy4"},
-		{"thinkingmachines/inkling-2-small:free", "thinkingmachines/inkling-2-small:free"},
-		{"recursive/flint-v1.0:free", "recursive/flint-v1.0:free"},
+		{"zai-org/GLM-5.4", "zai-org/GLM-5.4"},
+		{"minimax/minimax-m4", "minimax/minimax-m4"},
+		{"stepfun/Step-5", "stepfun/Step-5"},
+		{"google/gemini-4-neon", "google/gemini-4-neon"},
+		{"thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-mini"},
+		{"thinkingmachines/inkling-2-small", "thinkingmachines/inkling-2-small"},
+		{"recursive/flint-v1.1:free", "recursive/flint-v1.1:free"},
+		{"reflection/beam-contributor:free", "reflection/beam-contributor:free"},
+		{"stealth/tinsel-alpha:free", "stealth/tinsel-alpha:free"},
+		{"stealth/crux-alpha:free", "stealth/crux-alpha:free"},
+		{"amazon/ergo-1.0", "amazon/ergo-1.0"},
+		{"subquadratic/subq-savant-1.4", "subquadratic/subq-savant-1.4"},
 		// The M3.1 preview id was renamed in 1.88.0.
 		{"minimax/minimax-m3.1-flash-preview", "minimax/minimax-m3.1-flash"},
 		{"minimax/minimax-m3.1-flash-preview:free", "minimax/minimax-m3.1-flash:free"},
@@ -811,6 +854,10 @@ func TestCanonicalizeCommandCodeModel(t *testing.T) {
 		{"poolside/laguna-s-2.1-free", "poolside/laguna-s-2.1-free"},
 		// Ids hidden in 1.88.0 are no longer canonicalized to a catalog spelling.
 		{"xiaomi/mimo-v2.5", "xiaomi/mimo-v2.5"},
+		// Ids hidden in 1.96.1 pass through unchanged.
+		{"stepfun/Step-5-Preview", "stepfun/Step-5-Preview"},
+		{"thinkingmachines/inkling-2-small:free", "thinkingmachines/inkling-2-small:free"},
+		{"recursive/flint-v1.0:free", "recursive/flint-v1.0:free"},
 		// Catalog casing is restored for ids the client sent lower-cased.
 		{"Minimaxai/minimax-m3", "MiniMaxAI/MiniMax-M3"},
 		{"google/gemini-3.8-flash", "google/gemini-3.8-flash"},
@@ -835,7 +882,7 @@ func TestCommandCodeExecutor_injectHeaders_CLIpfingerprint(t *testing.T) {
 		Attributes: map[string]string{"api_key": "test-key"},
 	}
 
-	httpReq, err := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/alpha/generate", nil)
+	httpReq, err := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/v1/generate", nil)
 	if err != nil {
 		t.Fatalf("failed to create request: %v", err)
 	}
@@ -870,7 +917,7 @@ func TestCommandCodeExecutor_injectHeaders_CLIpfingerprint(t *testing.T) {
 	if got := getLower("x-co-flag"); got != "" {
 		t.Errorf("x-co-flag = %q, want empty (removed from CLI in 1.44.0)", got)
 	}
-	// Optional headers from command-code@1.91.1: only sent when configured.
+	// Optional headers from command-code@1.96.1: only sent when configured.
 	if got := getLower("x-oss-primary-provider"); got != "" {
 		t.Errorf("x-oss-primary-provider = %q, want empty by default", got)
 	}
@@ -916,7 +963,7 @@ func TestCommandCodeExecutor_injectHeaders_CLIpfingerprint(t *testing.T) {
 	}
 
 	// Stream requests should use accept-encoding: identity.
-	streamReq, errStream := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/alpha/generate", nil)
+	streamReq, errStream := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/v1/generate", nil)
 	if errStream != nil {
 		t.Fatalf("failed to create stream request: %v", errStream)
 	}
@@ -928,7 +975,7 @@ func TestCommandCodeExecutor_injectHeaders_CLIpfingerprint(t *testing.T) {
 	// Session id must be stable across requests for the same api key
 	// (official CLI reuses one session for the process lifetime).
 	session1 := getLower("x-session-id")
-	httpReq2, _ := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/alpha/generate", nil)
+	httpReq2, _ := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/v1/generate", nil)
 	exec.injectHeaders(httpReq2, auth, false)
 	session2 := getLowerFromReq(httpReq2, "x-session-id")
 	if session1 == "" || session1 != session2 {
@@ -946,7 +993,7 @@ func TestCommandCodeExecutor_injectHeaders_CLIpfingerprint(t *testing.T) {
 			"cmd_provider_deepseek_internal": "1",
 		},
 	}
-	httpReq3, _ := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/alpha/generate", nil)
+	httpReq3, _ := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/v1/generate", nil)
 	exec.injectHeaders(httpReq3, authWithOpts, false)
 	if got := getLowerFromReq(httpReq3, "x-oss-primary-provider"); got != "openrouter" {
 		t.Errorf("x-oss-primary-provider = %q, want openrouter", got)
@@ -968,7 +1015,7 @@ func TestCommandCodeExecutor_injectHeaders_CLIpfingerprint(t *testing.T) {
 			"cli_surface": "acp",
 		},
 	}
-	httpReq4, _ := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/alpha/generate", nil)
+	httpReq4, _ := http.NewRequest(http.MethodPost, "https://api.commandcode.ai/v1/generate", nil)
 	exec.injectHeaders(httpReq4, authWithSurface, false)
 	if got := getLowerFromReq(httpReq4, "x-cli-surface"); got != "acp" {
 		t.Errorf("x-cli-surface = %q, want acp", got)
@@ -1043,7 +1090,7 @@ func TestCommandCodeExecutor_ExecuteStream_ToolResultAndStructuredError(t *testi
 }
 
 func TestCommandCodeExecutor_ExecuteStream_ProviderMetadataIgnored(t *testing.T) {
-	// command-code@1.91.1 consumeStream handles a "provider-metadata" event
+	// command-code@1.96.1 consumeStream handles a "provider-metadata" event
 	// (providerMetadata.anthropic usage → cacheWriteTokens1h) as informational
 	// only. The proxy must skip it without erroring and still complete.
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1178,7 +1225,7 @@ func TestMapCommandCodeFinishReason(t *testing.T) {
 		sawToolCall bool
 		want        string
 	}{
-		// 1.91.1 isRefusalFinishReason covers refusal/content_filter/content-filter.
+		// 1.96.1 isRefusalFinishReason covers refusal/content_filter/content-filter.
 		{name: "refusal", reason: "refusal", want: "content_filter"},
 		{name: "content_filter", reason: "content_filter", want: "content_filter"},
 		{name: "content-filter", reason: "content-filter", want: "content_filter"},

@@ -39,11 +39,11 @@ const (
 	ccHeaderProdEnv           = "production"
 	ccDefaultProjectSlug      = "workspace"
 	ccUserAgent               = "cli"
-	// ccDefaultMaxTokens mirrors HT=64e3 in command-code@1.91.1: the
+	// ccDefaultMaxTokens mirrors HT=64e3 in command-code@1.96.1: the
 	// createModelClient maxOutputTokens fallback used when the caller does not
 	// request a limit.
 	ccDefaultMaxTokens = 64000
-	// ccMaxOutputTokens is the hard ceiling the /alpha/generate schema enforces
+	// ccMaxOutputTokens is the hard ceiling the /v1/generate schema enforces
 	// on params.max_tokens. The upstream rejects larger values with
 	// 400 BAD_REQUEST: 'Too big: expected number to be <=200000 at
 	// "params.max_tokens"', so every request must be clamped before it is sent.
@@ -51,7 +51,7 @@ const (
 )
 
 // CommandCodeExecutor implements ProviderExecutor for the Command Code CLI's
-// /alpha/generate endpoint. This is the private protocol used by the command-code
+// /v1/generate endpoint. This is the private protocol used by the command-code
 // CLI itself — distinct from the provider API (/provider/v1/*) which may be
 // restricted for certain subscription tiers.
 type CommandCodeExecutor struct {
@@ -101,7 +101,7 @@ func (e *CommandCodeExecutor) injectHeaders(req *http.Request, auth *cliproxyaut
 	}
 
 	// CLI fingerprint headers — the official CLI sets these in lowercase.
-	// Verified against command-code@1.91.1 buildCommandAuthHeaders / buildCommandApiHeaders.
+	// Verified against command-code@1.96.1 buildCommandAuthHeaders / buildCommandApiHeaders.
 	// Header set: x-cli-environment, x-command-code-version, optional x-cli-surface,
 	// x-session-id, x-project-slug, x-taste-learning, optional x-oss-primary-provider /
 	// x-cmd-zdr, traceparent, User-Agent:cli.
@@ -265,9 +265,9 @@ func ccGenerateTraceparent() string {
 	return fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(traceBuf[:]), hex.EncodeToString(spanBuf[:]))
 }
 
-// Execute performs a non-streaming request via /alpha/generate.
+// Execute performs a non-streaming request via /v1/generate.
 //
-// The command-code API endpoint (/alpha/generate) is a server-side streaming
+// The command-code API endpoint (/v1/generate) is a server-side streaming
 // endpoint. The official CLI always sends "stream":true and consumes the
 // line-delimited JSON event stream. Sending "stream":false is detected as a
 // proxy signal and rejected with "Proxy use detected. This endpoint only
@@ -294,7 +294,7 @@ func (e *CommandCodeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 	// Always stream upstream — see function comment. We aggregate below.
 	ccBody := e.buildRequestBody(req, opts, auth)
 
-	httpReq, err := e.buildHTTPRequest(ctx, baseURL, "/alpha/generate", apiKey, ccBody, auth, true)
+	httpReq, err := e.buildHTTPRequest(ctx, baseURL, "/v1/generate", apiKey, ccBody, auth, true)
 	if err != nil {
 		return resp, err
 	}
@@ -341,7 +341,7 @@ func (e *CommandCodeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 	return cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}, nil
 }
 
-// ExecuteStream performs a streaming request via /alpha/generate.
+// ExecuteStream performs a streaming request via /v1/generate.
 // The response is line-delimited JSON (NOT standard SSE with "data:" prefix).
 // Each line is a JSON object like {"type":"text-delta","text":"hello"}.
 //
@@ -365,10 +365,10 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	// affected, and matches the official CLI's startup behavior.
 	helps.RecordFingerprintIfNeeded(baseURL, apiKey)
 
-	// Always stream upstream — /alpha/generate is streaming-only.
+	// Always stream upstream — /v1/generate is streaming-only.
 	ccBody := e.buildRequestBody(req, opts, auth)
 
-	httpReq, err := e.buildHTTPRequest(ctx, baseURL, "/alpha/generate", apiKey, ccBody, auth, true)
+	httpReq, err := e.buildHTTPRequest(ctx, baseURL, "/v1/generate", apiKey, ccBody, auth, true)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +449,7 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
 
 			case chunkType == "reasoning-delta":
-				// command-code@1.91.1 consumeStream handles reasoning-start /
+				// command-code@1.96.1 consumeStream handles reasoning-start /
 				// reasoning-delta / reasoning-end plus provider-metadata.
 				// Forward deltas as OpenAI reasoning_content so clients that
 				// surface thinking see it.
@@ -464,7 +464,7 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				// Lifecycle markers — no payload to forward.
 
 			case chunkType == "tool-input-start", chunkType == "tool-input-delta", chunkType == "file", chunkType == "source":
-				// 1.91.1 isFirstTokenEvent also treats these as first-token
+				// 1.96.1 isFirstTokenEvent also treats these as first-token
 				// markers. consumeStream does not accumulate them; skip.
 
 			case chunkType == "tool-call":
@@ -497,7 +497,7 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				if cacheWrite := usageNode.Get("inputTokenDetails.cacheWriteTokens"); cacheWrite.Exists() && cacheWrite.Int() > 0 {
 					cacheWriteTokens = cacheWrite.Int()
 				}
-				// 1.91.1: the separately captured cache-write count only
+				// 1.96.1: the separately captured cache-write count only
 				// applies when the finish event reported none.
 				if cacheWriteTokens == 0 && capturedCacheWs > 0 {
 					cacheWriteTokens = capturedCacheWs
@@ -511,7 +511,7 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 						OutputTokens:        completionTokens,
 						CacheCreationTokens: cacheWriteTokens,
 					}
-					// command-code@1.91.1 finish event: totalUsage.inputTokenDetails
+					// command-code@1.96.1 finish event: totalUsage.inputTokenDetails
 					// carries cacheReadTokens / cacheWriteTokens.
 					if cached := usageNode.Get("inputTokenDetails.cacheReadTokens"); cached.Exists() {
 						detail.CachedTokens = cached.Int()
@@ -523,7 +523,7 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 					}
 					reporter.publish(ctx, detail)
 				}
-				// command-code@1.91.1: a refusal in either finishReason or
+				// command-code@1.96.1: a refusal in either finishReason or
 				// rawFinishReason wins over the other mapping.
 				finishReason := commandCodeEventFinishReason(line, sawToolCall)
 				chunk := buildCCFinishChunk(promptTokens, completionTokens, cachedTokens, finishReason)
@@ -540,7 +540,7 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 			case chunkType == "provider-metadata":
 				// Carries providerMetadata (e.g. Anthropic 1h-cache write
 				// tokens via readCacheWriteTokens1h); unchanged in the
-				// 1.91.1 consumeStream.
+				// 1.96.1 consumeStream.
 				// Informational only — the CLI merges
 				// cacheWriteTokens1h into usage and continues. Never treat it
 				// as an error or completion signal.
@@ -657,7 +657,7 @@ func (e *CommandCodeExecutor) buildHTTPRequest(ctx context.Context, baseURL, end
 
 func (e *CommandCodeExecutor) buildRequestBody(req cliproxyexecutor.Request, opts cliproxyexecutor.Options, auth *cliproxyauth.Auth) []byte {
 	payload := req.Payload
-	// Wire model IDs match command-code@1.91.1 catalog canonical form
+	// Wire model IDs match command-code@1.96.1 catalog canonical form
 	// (bare Claude/GPT ids, org/name for gateway models) — not billing
 	// "provider:id" prefixes.
 	model := canonicalizeCommandCodeModel(req.Model)
@@ -688,7 +688,7 @@ func (e *CommandCodeExecutor) buildRequestBody(req cliproxyexecutor.Request, opt
 		maxTokens = ojson.GetBytes(translated, "max_completion_tokens").Int()
 	}
 	if maxTokens == 0 {
-		// Official CLI default: HT=64e3 in command-code@1.91.1
+		// Official CLI default: HT=64e3 in command-code@1.96.1
 		// (createModelClient maxOutputTokens fallback).
 		maxTokens = ccDefaultMaxTokens
 	}
@@ -701,15 +701,15 @@ func (e *CommandCodeExecutor) buildRequestBody(req cliproxyexecutor.Request, opt
 	if sysPrompt == "" {
 		sysPrompt = ojson.GetBytes(payload, "instructions").String()
 	}
-	// Params mirror command-code@1.91.1 createModelClient body.params: model,
+	// Params mirror command-code@1.96.1 createModelClient body.params: model,
 	// messages, tools, system (or systemSections via toWireSystem for cache
 	// control), max_tokens, stream (always true). Optional temperature /
 	// reasoning_effort are added below when present.
 	params := fmt.Sprintf(`"model":%s,"messages":%s,"tools":%s,"max_tokens":%d,"stream":true`,
 		ccEncode(model), messages, convertToolsForCC(translated), maxTokens)
-	// Body shape mirrors command-code@1.91.1 transport.postStream({route:bE,body}):
+	// Body shape mirrors command-code@1.96.1 transport.postStream({route:cM,body}):
 	// config + memory/taste/skills null + permissionMode + optional threadId
-	// (UUID only) + params. mode and promptCache are omitted when unset
+	// (UUID only) + params. mode, promptCache and subagent are omitted when unset
 	// (JSON.stringify drops undefined, matching the official CLI).
 	// config.environment is the runtime platform string (NOT "production",
 	// which is the x-cli-environment header value instead).
@@ -768,8 +768,10 @@ func (e *CommandCodeExecutor) buildRequestBody(req cliproxyexecutor.Request, opt
 }
 
 // resolveCommandCodeReasoningEffort determines the canonical reasoning_effort
-// string ("low", "medium", "high", "xhigh", "max") for CommandCode, or empty
-// string if reasoning should be omitted (e.g. disabled, none, unsupported).
+// string ("low", "medium", "high", "xhigh", "max") for CommandCode, or "off"
+// for models whose catalog reasoningEfforts include "off" when thinking was
+// explicitly disabled, or empty string if reasoning should be omitted (e.g.
+// disabled on a model without an "off" effort, or unsupported).
 //
 // Priority order:
 // 1. Model name suffix (e.g. "model(high)", "model(16384)", "model(none)")
@@ -781,7 +783,7 @@ func resolveCommandCodeReasoningEffort(model string, translated []byte) string {
 			return effort
 		}
 		if isCommandCodeDisabledEffort(parsed.RawSuffix) {
-			return ""
+			return commandCodeOffEffort(model)
 		}
 	}
 
@@ -791,9 +793,15 @@ func resolveCommandCodeReasoningEffort(model string, translated []byte) string {
 			if effort, ok := normalizeCommandCodeReasoningEffort(re.String()); ok {
 				return effort
 			}
+			if isCommandCodeDisabledEffort(re.String()) {
+				return commandCodeOffEffort(model)
+			}
 		case ojson.Number:
 			if effort, ok := normalizeCommandCodeBudget(int(re.Int())); ok {
 				return effort
+			}
+			if re.Int() <= 0 {
+				return commandCodeOffEffort(model)
 			}
 		case ojson.True:
 			return string(thinking.LevelHigh)
@@ -837,6 +845,36 @@ func isCommandCodeDisabledEffort(val string) bool {
 	}
 }
 
+// commandCodeOffEffortModels is the set of catalog models whose reasoningEfforts
+// include "off" in command-code@1.96.1. The official CLI sends
+// reasoning_effort:"off" for these models when the configured effort is off
+// (createModelClient gates on supportsThinking && isThinkingEffort("off"));
+// MiMo V2.6 Pro, Pro UltraSpeed and Flash gained the "off" effort in 1.96.1.
+var commandCodeOffEffortModels = map[string]bool{
+	"deepseek/deepseek-v4-flash":             true,
+	"deepseek/deepseek-v4-flash-vision-exp":  true,
+	"deepseek/deepseek-v4-pro":               true,
+	"deepseek/deepseek-v4.1-flash":           true,
+	"deepseek/deepseek-v4.1-flash-fast":      true,
+	"deepseek/deepseek-v4.1-flash-ultrafast": true,
+	"Qwen/Qwen4-Max":                         true,
+	"stealth/crux-alpha:free":                true,
+	"tencent/hy4-flash":                      true,
+	"thinkingmachines/inkling-2-mini":        true,
+	"xiaomi/mimo-v2.6-flash":                 true,
+	"xiaomi/mimo-v2.6-pro":                   true,
+	"xiaomi/mimo-v2.6-pro-ultraspeed":        true,
+}
+
+// commandCodeOffEffort returns "off" when the model advertises an "off"
+// reasoning effort in the catalog, and "" otherwise (the effort is omitted).
+func commandCodeOffEffort(model string) string {
+	if commandCodeOffEffortModels[canonicalizeCommandCodeModel(model)] {
+		return "off"
+	}
+	return ""
+}
+
 // normalizeCommandCodeBudget maps numeric token budgets to CommandCode discrete levels.
 func normalizeCommandCodeBudget(budget int) (string, bool) {
 	switch {
@@ -854,11 +892,11 @@ func normalizeCommandCodeBudget(budget int) (string, bool) {
 }
 
 // ccDateSuffixRegex matches an 8-digit date suffix (e.g. -20250514 or @20250514)
-// matching Pr in command-code@1.91.1 dist/cli.mjs (unchanged since 1.44.0).
+// matching Pr in command-code@1.96.1 dist/cli.mjs (unchanged since 1.44.0).
 var ccDateSuffixRegex = regexp.MustCompile(`[-@]\d{8}$`)
 
 // canonicalizeCommandCodeModel maps client/billing model ids to the canonical
-// form used by command-code@1.91.1 on the /alpha/generate wire (params.model).
+// form used by command-code@1.96.1 on the /v1/generate wire (params.model).
 //
 // It mirrors the CLI's canonicalizeModelId / tryResolveCanonical chain:
 //  1. billing prefixes (anthropic:/openai:) and thinking suffixes are dropped;
@@ -960,10 +998,10 @@ var commandCodeModelMaxTokens = sync.OnceValue(func() map[string]int {
 
 // clampCommandCodeMaxTokens caps the requested max_tokens for the model.
 //
-// The official CLI clamps in two places before posting to /alpha/generate:
+// The official CLI clamps in two places before posting to /v1/generate:
 //   - clampMaxOutputTokens2 / resolveMaxOutputTokens cap the request to the
 //     catalog entry's maxOutputTokens when the entry advertises one;
-//   - the /alpha/generate schema rejects params.max_tokens > 200000 outright.
+//   - the /v1/generate schema rejects params.max_tokens > 200000 outright.
 //
 // Without the schema clamp a client that asks for more (e.g. a Codex-style
 // max_output_tokens of 384000) is rejected upstream with
@@ -982,7 +1020,7 @@ func clampCommandCodeMaxTokens(model string, maxTokens int64) int64 {
 	return maxTokens
 }
 
-// commandCodeDeprecatedModels mirrors the command-code@1.91.1 replacement maps
+// commandCodeDeprecatedModels mirrors the command-code@1.96.1 replacement maps
 // (the id-replacement map plus the renamed-id map in dist/cli.mjs).
 var commandCodeDeprecatedModels = map[string]string{
 	"claude-sonnet-4-20250514":   "claude-sonnet-4-6",
@@ -1188,7 +1226,7 @@ func commandCodeMessageContent(content ojson.Result) string {
 }
 
 // formatCommandCodeContentArray converts message content blocks into the wire
-// shape expected by command-code@1.91.1 (toWireMessages in dist/cli.mjs).
+// shape expected by command-code@1.96.1 (toWireMessages in dist/cli.mjs).
 // Text blocks are formatted as {"type":"text","text":...}, and image blocks
 // (OpenAI image_url or Anthropic image) are formatted as
 // {"type":"image","image":<url or dataURL>,"mimeType":<mimeType>}.
@@ -1287,7 +1325,7 @@ func convertToolsForCC(translated []byte) string {
 		return "[]"
 	}
 
-	// toWireTools in command-code@1.91.1 emits {name, description, input_schema}
+	// toWireTools in command-code@1.96.1 emits {name, description, input_schema}
 	// only — no "type":"function" wrapper field.
 	var converted []json.RawMessage
 	for _, tool := range tools.Array() {
@@ -1464,7 +1502,7 @@ func commandCodeToolArguments(line []byte) string {
 }
 
 // commandCodeCacheWriteTokens mirrors readCapturedCacheWriteTokens in
-// command-code@1.91.1: the "cache-write-tokens" stream event carries a
+// command-code@1.96.1: the "cache-write-tokens" stream event carries a
 // non-negative cacheWriteTokens count that the CLI merges into usage when the
 // finish event did not report one.
 func commandCodeCacheWriteTokens(line []byte) int64 {
@@ -1495,7 +1533,7 @@ func parseCommandCodeStreamErrorMessage(line []byte) string {
 }
 
 // commandCodeRefusalFinishReasons mirrors isRefusalFinishReason in
-// command-code@1.91.1 (["refusal", "content_filter", "content-filter"]). The CLI's
+// command-code@1.96.1 (["refusal", "content_filter", "content-filter"]). The CLI's
 // isRefusalFinishReason() treats those three as a refusal stop (normalizeStopReason
 // reports "refusal", consumedStopReason reports "refusal"), so the proxy maps
 // them to OpenAI's content_filter.
@@ -1506,13 +1544,13 @@ var commandCodeRefusalFinishReasons = map[string]bool{
 }
 
 // commandCodeIsRefusalFinishReason mirrors isRefusalFinishReason in
-// command-code@1.91.1: trim, lowercase, then look up the refusal set.
+// command-code@1.96.1: trim, lowercase, then look up the refusal set.
 func commandCodeIsRefusalFinishReason(reason string) bool {
 	return commandCodeRefusalFinishReasons[strings.ToLower(strings.TrimSpace(reason))]
 }
 
 // commandCodeEventFinishReason resolves the finish reason of a "finish" event,
-// mirroring consumedStopReason in command-code@1.91.1: a refusal in either
+// mirroring consumedStopReason in command-code@1.96.1: a refusal in either
 // finishReason or rawFinishReason wins, then finishReason drives the
 // tool_calls / max_tokens mapping, and rawFinishReason is only a fallback when
 // finishReason is absent.
@@ -1549,7 +1587,7 @@ func mapCommandCodeFinishReason(reason string, sawToolCall bool) string {
 var errStreamAborted = errors.New("commandcode: stream aborted")
 
 // aggregateStreamToOpenAI consumes the line-delimited JSON event stream
-// emitted by /alpha/generate and assembles a single OpenAI chat-completion
+// emitted by /v1/generate and assembles a single OpenAI chat-completion
 // non-streaming response. This is used by Execute to translate a streaming
 // upstream reply into a non-streaming payload for callers that expect it.
 //
@@ -1601,7 +1639,7 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 			// Lifecycle markers — accumulated via reasoning-delta.
 
 		case "tool-input-start", "tool-input-delta", "file", "source":
-			// 1.91.1 first-token markers; consumeStream does not accumulate them.
+			// 1.96.1 first-token markers; consumeStream does not accumulate them.
 
 		case "tool-call":
 			sawToolCall = true
@@ -1642,7 +1680,7 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 			if cacheWriteTokens == 0 && capturedCacheWs > 0 {
 				cacheWriteTokens = capturedCacheWs
 			}
-			// command-code@1.91.1: a refusal in either finishReason or
+			// command-code@1.96.1: a refusal in either finishReason or
 			// rawFinishReason wins over the other mapping.
 			finishReason = commandCodeEventFinishReason(line, sawToolCall)
 
@@ -1656,7 +1694,7 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 			continue
 
 		case "cache-write-tokens":
-			// 1.91.1 separately reports cache-write tokens; the CLI applies
+			// 1.96.1 separately reports cache-write tokens; the CLI applies
 			// them only when the finish event carried none.
 			if captured := commandCodeCacheWriteTokens(line); captured > 0 {
 				capturedCacheWs = captured

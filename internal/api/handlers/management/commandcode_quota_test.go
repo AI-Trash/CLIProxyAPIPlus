@@ -81,13 +81,13 @@ func TestGetCommandCodeQuota_UsesPerCredentialBaseURL(t *testing.T) {
 		hits++
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/whoami":
+		case "/v1/whoami":
 			_, _ = w.Write([]byte(`{"success":true,"user":{"userName":"tester"}}`))
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			_, _ = w.Write([]byte(`{"credits":{"monthlyCredits":4}}`))
-		case "/alpha/billing/subscriptions":
+		case "/v1/billing/subscriptions":
 			_, _ = w.Write([]byte(`{"success":true,"data":{"planId":"individual-go","status":"active"}}`))
-		case "/alpha/usage/summary":
+		case "/v1/usage/summary":
 			_, _ = w.Write([]byte(`{"totalCost":1}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
