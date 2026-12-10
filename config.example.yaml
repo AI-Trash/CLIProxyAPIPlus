@@ -1637,7 +1637,8 @@ plugins:
 #   3. Or manually create a JSON file in the auths/ directory:
 #      {"type": "commandcode", "api_key": "cc_...", "email": "user@example.com"}
 #
-# Model aliases (synced from command-code@1.96.1).
+# Model aliases (synced from command-code@1.96.1 embedded catalog, refreshed
+# against the remote effective catalog fetched 2026-12-10).
 # name  = upstream / registry id (canonical wire form sent to /v1/generate)
 # alias = client-facing short name
 # Claude/GPT bare ids are already the wire form; aliases mainly shorten
@@ -1818,8 +1819,6 @@ plugins:
 #     ── Stealth ──
 #     - name: "stealth/glyph-cluster:free"
 #       alias: "glyph-cluster"
-#     - name: "stealth/tinsel-alpha:free"
-#       alias: "tinsel-alpha"
 #     - name: "stealth/crux-alpha:free"
 #       alias: "crux-alpha"
 #     ── Gemini (Pro+ plans) ──
@@ -1884,6 +1883,10 @@ plugins:
 #       alias: "muse-wonder"
 #     - name: "meta/muse-ember"
 #       alias: "muse-ember"
+#     - name: "meta/muse-ember-1.1"
+#       alias: "muse-ember-1.1"
+#     - name: "meta/muse-ember-1.1:free"
+#       alias: "muse-ember-1.1:free"
 #     - name: "xai/grok-4.5"
 #       alias: "grok-4.5"
 #     - name: "xai/grok-4.6"
@@ -1894,6 +1897,8 @@ plugins:
 #       alias: "ergo-1.0"
 #     - name: "subquadratic/subq-savant-1.4"
 #       alias: "subq-savant-1.4"
+#     - name: "subquadratic/subq-savant-1.4:free"
+#       alias: "subq-savant-1.4:free"
 
 # OpenAI compatibility providers
 # openai-compatibility:

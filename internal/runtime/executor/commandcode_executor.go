@@ -48,6 +48,12 @@ const (
 	// 400 BAD_REQUEST: 'Too big: expected number to be <=200000 at
 	// "params.max_tokens"', so every request must be clamped before it is sent.
 	ccMaxOutputTokens = 200000
+	// ccMaxPauseContinuations mirrors ms=5 in command-code@1.96.1: when a
+	// /v1/generate segment finishes with rawFinishReason "pause_turn"
+	// (server-side tool executed, turn paused), the CLI re-posts the same
+	// request up to 5 more times and accumulates content/usage across
+	// segments before returning the completed turn.
+	ccMaxPauseContinuations = 5
 )
 
 // CommandCodeExecutor implements ProviderExecutor for the Command Code CLI's
@@ -305,24 +311,86 @@ func (e *CommandCodeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 		recordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
-	defer httpResp.Body.Close()
 	recordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, _ := io.ReadAll(httpResp.Body)
+		_ = httpResp.Body.Close()
 		appendAPIResponseChunk(ctx, e.cfg, b)
 		log.Debugf("commandcode: error status=%d body=%s", httpResp.StatusCode, summarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
 		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
 		return
 	}
 
-	openAIResp, detail, finishReason, errAgg := e.aggregateStreamToOpenAI(ctx, httpResp.Body)
-	if errAgg != nil {
-		if errors.Is(errAgg, errStreamAborted) {
-			reporter.publishFailure(ctx)
+	// Aggregate the segment stream. A segment that finishes with
+	// rawFinishReason "pause_turn" is continued by re-posting the same
+	// request (up to ccMaxPauseContinuations times), mirroring the CLI's
+	// createModelClient loop; content and usage accumulate across segments.
+	var (
+		mergedText      strings.Builder
+		mergedReasoning strings.Builder
+		mergedToolCalls []map[string]any
+		detail          usage.Detail
+		cacheWrite1h    *int64
+		finishReason    string
+		segmentBody     io.ReadCloser = httpResp.Body
+	)
+	for segment := 0; ; segment++ {
+		seg, errAgg := e.aggregateStreamSegment(ctx, segmentBody)
+		_ = segmentBody.Close()
+		if errAgg != nil {
+			if errors.Is(errAgg, errStreamAborted) {
+				reporter.publishFailure(ctx)
+			}
+			recordAPIResponseError(ctx, e.cfg, errAgg)
+			err = errAgg
+			return
 		}
-		recordAPIResponseError(ctx, e.cfg, errAgg)
-		err = errAgg
+		mergedText.WriteString(seg.text)
+		mergedReasoning.WriteString(seg.reasoning)
+		mergedToolCalls = append(mergedToolCalls, seg.toolCalls...)
+		detail.InputTokens += seg.detail.InputTokens
+		detail.OutputTokens += seg.detail.OutputTokens
+		detail.CachedTokens += seg.detail.CachedTokens
+		detail.CacheCreationTokens += seg.detail.CacheCreationTokens
+		detail.TotalTokens += seg.detail.TotalTokens
+		if seg.detail.CacheCreation1hTokens != nil {
+			cacheWrite1h = commandCodeAddCacheWrite1h(cacheWrite1h, *seg.detail.CacheCreation1hTokens, true)
+		}
+		finishReason = seg.finishReason
+		if !seg.pauseTurn || segment >= ccMaxPauseContinuations {
+			break
+		}
+		log.Debugf("commandcode: pause_turn continuation segment=%d", segment+1)
+		nextReq, errReq := e.buildHTTPRequest(ctx, baseURL, "/v1/generate", apiKey, ccBody, auth, true)
+		if errReq != nil {
+			err = errReq
+			return
+		}
+		nextResp, errDo := httpClient.Do(nextReq)
+		if errDo != nil {
+			recordAPIResponseError(ctx, e.cfg, errDo)
+			err = errDo
+			return
+		}
+		recordAPIResponseMetadata(ctx, e.cfg, nextResp.StatusCode, nextResp.Header.Clone())
+		if nextResp.StatusCode < 200 || nextResp.StatusCode >= 300 {
+			b, _ := io.ReadAll(nextResp.Body)
+			_ = nextResp.Body.Close()
+			appendAPIResponseChunk(ctx, e.cfg, b)
+			log.Debugf("commandcode: continuation error status=%d body=%s", nextResp.StatusCode, summarizeErrorBody(nextResp.Header.Get("Content-Type"), b))
+			err = statusErr{code: nextResp.StatusCode, msg: string(b)}
+			return
+		}
+		segmentBody = nextResp.Body
+	}
+	detail.CacheCreation1hTokens = cacheWrite1h
+	if detail.InputTokens+detail.OutputTokens > 0 {
+		detail.TotalTokens = detail.InputTokens + detail.OutputTokens
+	}
+	openAIResp, errMarshal := buildCCAggregatedOpenAIJSON(mergedText.String(), mergedReasoning.String(), mergedToolCalls, detail, finishReason)
+	if errMarshal != nil {
+		err = errMarshal
 		return
 	}
 	if detail.TotalTokens > 0 || detail.InputTokens > 0 || detail.OutputTokens > 0 {
@@ -393,27 +461,26 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	out := make(chan cliproxyexecutor.StreamChunk)
 	go func() {
 		defer close(out)
-		defer httpResp.Body.Close()
-
-		scanner := bufio.NewScanner(httpResp.Body)
-		scanner.Buffer(nil, 52_428_800)
 
 		to := sdktranslator.FromString("openai")
 		responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
 		translated := sdktranslator.TranslateRequest(opts.SourceFormat, to, baseModel, req.Payload, true)
 		var param any
 
+		// promptTokens/completionTokens/cachedTokens/cacheWriteTokens are
+		// cumulative totals across pause_turn segments (the CLI accumulates
+		// segment usage with addUsage3 in createModelClient).
 		var (
 			finished         bool
 			doneSent         bool
-			usageSent        bool
+			anyUsage         bool
 			sawToolCall      bool
 			accText          strings.Builder
 			promptTokens     int64
 			completionTokens int64
 			cachedTokens     int64
 			cacheWriteTokens int64
-			capturedCacheWs  int64
+			cacheWrite1h     *int64
 			chunkCount       int
 			textChunkCount   int
 			toolCallCount    int
@@ -421,172 +488,238 @@ func (e *CommandCodeExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 
 		log.Infof("[commandcode] ExecuteStream start model=%s sourceFormat=%s", req.Model, opts.SourceFormat)
 
-		for scanner.Scan() {
-			chunkCount++
-			line := bytes.TrimSpace(scanner.Bytes())
-			appendAPIResponseChunk(ctx, e.cfg, line)
-			if len(line) == 0 {
+		segmentBody := httpResp.Body
+		defer func() { _ = segmentBody.Close() }()
+		for segment := 0; ; segment++ {
+			scanner := bufio.NewScanner(segmentBody)
+			scanner.Buffer(nil, 52_428_800)
+
+			var (
+				segUsageSeen        bool
+				segPaused           bool
+				segCapturedCacheWs  int64
+				segCacheWrite1h     int64
+				segCacheWrite1hSeen bool
+			)
+
+			for scanner.Scan() {
+				chunkCount++
+				line := bytes.TrimSpace(scanner.Bytes())
+				appendAPIResponseChunk(ctx, e.cfg, line)
+				if len(line) == 0 {
+					continue
+				}
+
+				if bytes.HasPrefix(line, []byte("data:")) {
+					line = bytes.TrimSpace(line[5:])
+				}
+
+				chunkType := ojson.GetBytes(line, "type").String()
+
+				switch {
+				case chunkType == "text-delta":
+					textChunkCount++
+					text := ojson.GetBytes(line, "text").String()
+					if text == "" {
+						continue
+					}
+					accText.WriteString(text)
+
+					// Build OpenAI SSE chunk, then translate to source format
+					chunk := buildCCChunk(text)
+					emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
+
+				case chunkType == "reasoning-delta":
+					// command-code@1.96.1 consumeStream handles reasoning-start /
+					// reasoning-delta / reasoning-end plus provider-metadata.
+					// Forward deltas as OpenAI reasoning_content so clients that
+					// surface thinking see it.
+					text := ojson.GetBytes(line, "text").String()
+					if text == "" {
+						continue
+					}
+					chunk := buildCCReasoningChunk(text)
+					emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
+
+				case chunkType == "reasoning-start", chunkType == "reasoning-end", chunkType == "text-start":
+					// Lifecycle markers — no payload to forward.
+
+				case chunkType == "tool-input-start", chunkType == "tool-input-delta", chunkType == "file", chunkType == "source":
+					// 1.96.1 isFirstTokenEvent also treats these as first-token
+					// markers. consumeStream does not accumulate them; skip.
+
+				case chunkType == "tool-call":
+					id := ojson.GetBytes(line, "toolCallId").String()
+					if id == "" {
+						id = ojson.GetBytes(line, "id").String()
+					}
+					if id == "" {
+						id = "call_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+					}
+					name := ojson.GetBytes(line, "toolName").String()
+					if name == "" {
+						name = ojson.GetBytes(line, "name").String()
+					}
+					if name == "" {
+						log.Debugf("commandcode: skipping tool-call with empty name")
+						continue
+					}
+
+					sawToolCall = true
+					toolIndex := toolCallCount
+					toolCallCount++
+					arguments := commandCodeToolArguments(line)
+					chunk := buildCCToolCallChunk(toolIndex, id, name, arguments)
+					emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
+
+				case chunkType == "finish":
+					usageNode := ojson.GetBytes(line, "totalUsage")
+					var segCacheWrite int64
+					if cacheWrite := usageNode.Get("inputTokenDetails.cacheWriteTokens"); cacheWrite.Exists() && cacheWrite.Int() > 0 {
+						segCacheWrite = cacheWrite.Int()
+					}
+					// 1.96.1: the separately captured cache-write count only
+					// applies when this segment finish event reported none.
+					if segCacheWrite == 0 && segCapturedCacheWs > 0 {
+						segCacheWrite = segCapturedCacheWs
+					}
+					segPaused = commandCodeIsPauseTurn(line)
+					if !segUsageSeen {
+						segUsageSeen = true
+						promptTokens += usageNode.Get("inputTokens").Int()
+						completionTokens += usageNode.Get("outputTokens").Int()
+						// command-code@1.96.1 finish event: totalUsage.inputTokenDetails
+						// carries cacheReadTokens / cacheWriteTokens.
+						if cached := usageNode.Get("inputTokenDetails.cacheReadTokens"); cached.Exists() {
+							cachedTokens += cached.Int()
+						}
+						cacheWriteTokens += segCacheWrite
+						if segCacheWrite1hSeen {
+							cacheWrite1h = commandCodeAddCacheWrite1h(cacheWrite1h, segCacheWrite1h, true)
+						}
+						if usageNode.Exists() {
+							anyUsage = true
+						}
+					}
+					if segPaused && segment < ccMaxPauseContinuations {
+						// Paused turn: emit no finish/[DONE] and publish nothing
+						// yet. The segment loop re-posts the same request and
+						// content/usage keep accumulating, mirroring the CLI.
+						continue
+					}
+					finished = true
+					if anyUsage {
+						detail := usage.Detail{
+							InputTokens:           promptTokens,
+							OutputTokens:          completionTokens,
+							CachedTokens:          cachedTokens,
+							CacheCreationTokens:   cacheWriteTokens,
+							CacheCreation1hTokens: cacheWrite1h,
+						}
+						detail.TotalTokens = promptTokens + completionTokens
+						if detail.TotalTokens == 0 && usageNode.Exists() {
+							detail.TotalTokens = usageNode.Get("totalTokens").Int()
+						}
+						reporter.publish(ctx, detail)
+					}
+					// command-code@1.96.1: a refusal in either finishReason or
+					// rawFinishReason wins over the other mapping.
+					finishReason := commandCodeEventFinishReason(line, sawToolCall)
+					chunk := buildCCFinishChunk(promptTokens, completionTokens, cachedTokens, finishReason)
+					emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
+					emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, []byte("data: [DONE]"), &param)
+					doneSent = true
+
+				case chunkType == "tool-result":
+					// Server-executed tool result (e.g. from built-in web_fetch or tool_search).
+					// Command Code CLI tracks this internally as server_tool_result.
+					// In proxy stream, we consume it cleanly without erroring.
+					continue
+
+				case chunkType == "provider-metadata":
+					// readCacheWriteTokens1h: Anthropic 1h-cache write tokens.
+					// consumeStream keeps the last value reported in this segment
+					// and merges it into usage. Never an error/completion signal.
+					if tokens, ok := commandCodeCacheWrite1h(line); ok {
+						segCacheWrite1h = tokens
+						segCacheWrite1hSeen = true
+					}
+					continue
+
+				case chunkType == "cache-write-tokens":
+					// consumeStream reads cacheWriteTokens from this event
+					// (readCapturedCacheWriteTokens) and only applies it at the end
+					// when the finish usage reported none.
+					if captured := commandCodeCacheWriteTokens(line); captured > 0 {
+						segCapturedCacheWs = captured
+					}
+					continue
+
+				case chunkType == "error":
+					msg := parseCommandCodeStreamErrorMessage(line)
+					log.Debugf("commandcode: stream error msg=%s", msg)
+					reporter.publishFailure(ctx)
+					out <- cliproxyexecutor.StreamChunk{Err: fmt.Errorf("%s", msg)}
+
+				case chunkType == "abort":
+					reporter.publishFailure(ctx)
+					out <- cliproxyexecutor.StreamChunk{Err: fmt.Errorf("aborted")}
+					return
+
+				default:
+					// reasoning/tool events — skip
+				}
+			}
+
+			if scanErr := scanner.Err(); scanErr != nil {
+				log.Errorf("[commandcode] scanner error: %v", scanErr)
+				recordAPIResponseError(ctx, e.cfg, scanErr)
+				reporter.publishFailure(ctx)
+				out <- cliproxyexecutor.StreamChunk{Err: scanErr}
+				return
+			}
+			_ = segmentBody.Close()
+			if segPaused && segment < ccMaxPauseContinuations {
+				log.Debugf("[commandcode] pause_turn continuation segment=%d", segment+1)
+				nextReq, errReq := e.buildHTTPRequest(ctx, baseURL, "/v1/generate", apiKey, ccBody, auth, true)
+				if errReq != nil {
+					reporter.publishFailure(ctx)
+					out <- cliproxyexecutor.StreamChunk{Err: errReq}
+					return
+				}
+				nextResp, errDo := httpClient.Do(nextReq)
+				if errDo != nil {
+					recordAPIResponseError(ctx, e.cfg, errDo)
+					reporter.publishFailure(ctx)
+					out <- cliproxyexecutor.StreamChunk{Err: errDo}
+					return
+				}
+				recordAPIResponseMetadata(ctx, e.cfg, nextResp.StatusCode, nextResp.Header.Clone())
+				if nextResp.StatusCode < 200 || nextResp.StatusCode >= 300 {
+					b, _ := io.ReadAll(nextResp.Body)
+					_ = nextResp.Body.Close()
+					appendAPIResponseChunk(ctx, e.cfg, b)
+					log.Debugf("commandcode: stream continuation error status=%d body=%s", nextResp.StatusCode, summarizeErrorBody(nextResp.Header.Get("Content-Type"), b))
+					reporter.publishFailure(ctx)
+					out <- cliproxyexecutor.StreamChunk{Err: statusErr{code: nextResp.StatusCode, msg: string(b)}}
+					return
+				}
+				segmentBody = nextResp.Body
 				continue
 			}
-
-			if bytes.HasPrefix(line, []byte("data:")) {
-				line = bytes.TrimSpace(line[5:])
-			}
-
-			chunkType := ojson.GetBytes(line, "type").String()
-
-			switch {
-			case chunkType == "text-delta":
-				textChunkCount++
-				text := ojson.GetBytes(line, "text").String()
-				if text == "" {
-					continue
-				}
-				accText.WriteString(text)
-
-				// Build OpenAI SSE chunk, then translate to source format
-				chunk := buildCCChunk(text)
-				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
-
-			case chunkType == "reasoning-delta":
-				// command-code@1.96.1 consumeStream handles reasoning-start /
-				// reasoning-delta / reasoning-end plus provider-metadata.
-				// Forward deltas as OpenAI reasoning_content so clients that
-				// surface thinking see it.
-				text := ojson.GetBytes(line, "text").String()
-				if text == "" {
-					continue
-				}
-				chunk := buildCCReasoningChunk(text)
-				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
-
-			case chunkType == "reasoning-start", chunkType == "reasoning-end", chunkType == "text-start":
-				// Lifecycle markers — no payload to forward.
-
-			case chunkType == "tool-input-start", chunkType == "tool-input-delta", chunkType == "file", chunkType == "source":
-				// 1.96.1 isFirstTokenEvent also treats these as first-token
-				// markers. consumeStream does not accumulate them; skip.
-
-			case chunkType == "tool-call":
-				id := ojson.GetBytes(line, "toolCallId").String()
-				if id == "" {
-					id = ojson.GetBytes(line, "id").String()
-				}
-				if id == "" {
-					id = "call_" + strings.ReplaceAll(uuid.New().String(), "-", "")
-				}
-				name := ojson.GetBytes(line, "toolName").String()
-				if name == "" {
-					name = ojson.GetBytes(line, "name").String()
-				}
-				if name == "" {
-					log.Debugf("commandcode: skipping tool-call with empty name")
-					continue
-				}
-
-				sawToolCall = true
-				toolIndex := toolCallCount
-				toolCallCount++
-				arguments := commandCodeToolArguments(line)
-				chunk := buildCCToolCallChunk(toolIndex, id, name, arguments)
-				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
-
-			case chunkType == "finish":
-				finished = true
-				usageNode := ojson.GetBytes(line, "totalUsage")
-				if cacheWrite := usageNode.Get("inputTokenDetails.cacheWriteTokens"); cacheWrite.Exists() && cacheWrite.Int() > 0 {
-					cacheWriteTokens = cacheWrite.Int()
-				}
-				// 1.96.1: the separately captured cache-write count only
-				// applies when the finish event reported none.
-				if cacheWriteTokens == 0 && capturedCacheWs > 0 {
-					cacheWriteTokens = capturedCacheWs
-				}
-				if usageNode.Exists() && !usageSent {
-					usageSent = true
-					promptTokens = usageNode.Get("inputTokens").Int()
-					completionTokens = usageNode.Get("outputTokens").Int()
-					detail := usage.Detail{
-						InputTokens:         promptTokens,
-						OutputTokens:        completionTokens,
-						CacheCreationTokens: cacheWriteTokens,
-					}
-					// command-code@1.96.1 finish event: totalUsage.inputTokenDetails
-					// carries cacheReadTokens / cacheWriteTokens.
-					if cached := usageNode.Get("inputTokenDetails.cacheReadTokens"); cached.Exists() {
-						detail.CachedTokens = cached.Int()
-						cachedTokens = cached.Int()
-					}
-					detail.TotalTokens = promptTokens + completionTokens
-					if detail.TotalTokens == 0 {
-						detail.TotalTokens = usageNode.Get("totalTokens").Int()
-					}
-					reporter.publish(ctx, detail)
-				}
-				// command-code@1.96.1: a refusal in either finishReason or
-				// rawFinishReason wins over the other mapping.
-				finishReason := commandCodeEventFinishReason(line, sawToolCall)
-				chunk := buildCCFinishChunk(promptTokens, completionTokens, cachedTokens, finishReason)
-				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, chunk, &param)
+			if !finished {
+				log.Warnf("[commandcode] stream ended without finish event: chunkCount=%d", chunkCount)
+				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, buildCCFinishChunk(promptTokens, completionTokens, cachedTokens, mapCommandCodeFinishReason("", sawToolCall)), &param)
 				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, []byte("data: [DONE]"), &param)
 				doneSent = true
-
-			case chunkType == "tool-result":
-				// Server-executed tool result (e.g. from built-in web_fetch or tool_search).
-				// Command Code CLI tracks this internally as server_tool_result.
-				// In proxy stream, we consume it cleanly without erroring.
-				continue
-
-			case chunkType == "provider-metadata":
-				// Carries providerMetadata (e.g. Anthropic 1h-cache write
-				// tokens via readCacheWriteTokens1h); unchanged in the
-				// 1.96.1 consumeStream.
-				// Informational only — the CLI merges
-				// cacheWriteTokens1h into usage and continues. Never treat it
-				// as an error or completion signal.
-				continue
-
-			case chunkType == "cache-write-tokens":
-				// consumeStream reads cacheWriteTokens from this event
-				// (readCapturedCacheWriteTokens) and only applies it at the end
-				// when the finish usage reported none.
-				if captured := commandCodeCacheWriteTokens(line); captured > 0 {
-					capturedCacheWs = captured
-				}
-				continue
-
-			case chunkType == "error":
-				msg := parseCommandCodeStreamErrorMessage(line)
-				log.Debugf("commandcode: stream error msg=%s", msg)
-				reporter.publishFailure(ctx)
-				out <- cliproxyexecutor.StreamChunk{Err: fmt.Errorf("%s", msg)}
-
-			case chunkType == "abort":
-				reporter.publishFailure(ctx)
-				out <- cliproxyexecutor.StreamChunk{Err: fmt.Errorf("aborted")}
-				return
-
-			default:
-				// reasoning/tool events — skip
+			} else {
+				log.Infof("[commandcode] stream completed: chunkCount=%d textChunkCount=%d toolCallCount=%d textLen=%d promptTokens=%d completionTokens=%d",
+					chunkCount, textChunkCount, toolCallCount, accText.Len(), promptTokens, completionTokens)
 			}
-		}
-
-		if errScan := scanner.Err(); errScan != nil {
-			log.Errorf("[commandcode] scanner error: %v", errScan)
-			recordAPIResponseError(ctx, e.cfg, errScan)
-			reporter.publishFailure(ctx)
-			out <- cliproxyexecutor.StreamChunk{Err: errScan}
-		} else if !finished {
-			log.Warnf("[commandcode] stream ended without finish event: chunkCount=%d", chunkCount)
-			emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, buildCCFinishChunk(promptTokens, completionTokens, cachedTokens, mapCommandCodeFinishReason("", sawToolCall)), &param)
-			emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, []byte("data: [DONE]"), &param)
-			doneSent = true
-		} else {
-			log.Infof("[commandcode] stream completed: chunkCount=%d textChunkCount=%d toolCallCount=%d textLen=%d promptTokens=%d completionTokens=%d",
-				chunkCount, textChunkCount, toolCallCount, accText.Len(), promptTokens, completionTokens)
-		}
-		if finished && !doneSent {
-			emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, []byte("data: [DONE]"), &param)
+			if finished && !doneSent {
+				emitCommandCodeTranslatedStreamChunk(ctx, out, to, responseFormat, req.Model, opts.OriginalRequest, translated, []byte("data: [DONE]"), &param)
+			}
+			break
 		}
 		reporter.ensurePublished(ctx)
 	}()
@@ -682,6 +815,9 @@ func (e *CommandCodeExecutor) buildRequestBody(req cliproxyexecutor.Request, opt
 	if messages == "" {
 		messages = "[]"
 	}
+	// stripImages: text-only catalog models receive text markers instead of
+	// image blocks, mirroring createModelClient in the official CLI.
+	messages = commandCodeStripImages(model, messages)
 
 	maxTokens := ojson.GetBytes(translated, "max_tokens").Int()
 	if maxTokens == 0 {
@@ -777,6 +913,13 @@ func (e *CommandCodeExecutor) buildRequestBody(req cliproxyexecutor.Request, opt
 // 1. Model name suffix (e.g. "model(high)", "model(16384)", "model(none)")
 // 2. Body reasoning_effort in translated payload
 func resolveCommandCodeReasoningEffort(model string, translated []byte) string {
+	// createModelClient gates reasoning_effort on the registry's
+	// supportsThinking (catalog reasoningEfforts non-empty). Models known
+	// to have no reasoning efforts never receive the parameter. Unknown
+	// (non-catalog) ids are not in the set and keep the proxy passthrough.
+	if commandCodeNoThinkingModels[canonicalizeCommandCodeModel(model)] {
+		return ""
+	}
 	parsed := thinking.ParseSuffix(model)
 	if parsed.HasSuffix && parsed.RawSuffix != "" {
 		if effort, ok := normalizeCommandCodeReasoningEffort(parsed.RawSuffix); ok {
@@ -866,6 +1009,129 @@ var commandCodeOffEffortModels = map[string]bool{
 	"xiaomi/mimo-v2.6-pro-ultraspeed":        true,
 }
 
+// commandCodeHiddenModels is the set of catalog ids with hidden=true in the
+// command-code@1.96.1 catalog (stealth/tinsel-alpha:free was hidden by the
+// remote effective catalog instead). They are not advertised by
+// GetCommandCodeModels, but
+// the CLI's findCatalogModel still resolves them (exact then
+// case-insensitive), so canonicalization must recognize their casing.
+var commandCodeHiddenModels = map[string]bool{
+	"MiniMaxAI/MiniMax-M3-Free":             true,
+	"inclusionai/ling-3.1-flash-1019:free":  true,
+	"inclusionai/ling-3.1-flash:free":       true,
+	"meituan/LongCat-2.0:free":              true,
+	"minimax/minimax-m2.7-free":             true,
+	"minimax/minimax-m3-free":               true,
+	"minimax/minimax-m3.1-flash:free":       true,
+	"ornith/ornith-1.5-122b:free":           true,
+	"poolside/laguna-s-2.1-free":            true,
+	"recursive/flint-v1.0:free":             true,
+	"reflection/beam:free":                  true,
+	"stealth/crouton-alpha":                 true,
+	"stealth/pixel-canary":                  true,
+	"stealth/space-bunny-alpha":             true,
+	"stealth/tinsel-alpha:free":             true,
+	"stepfun/Step-5-Preview":                true,
+	"tencent/Hy3":                           true,
+	"thinkingmachines/inkling-2-small:free": true,
+	"xiaomi/mimo-v2.5":                      true,
+	"xiaomi/mimo-v2.5-pro":                  true,
+}
+
+// commandCodeHiddenModelMaxTokens carries the maxOutputTokens advertised by
+// the hidden catalog entries that set one in command-code@1.96.1, so the
+// max_tokens clamp covers hidden ids the same way it covers advertised ones.
+var commandCodeHiddenModelMaxTokens = map[string]int{
+	"inclusionai/ling-3.1-flash-1019:free":  262144,
+	"poolside/laguna-s-2.1-free":            32768,
+	"reflection/beam:free":                  131072,
+	"stealth/crouton-alpha":                 943718,
+	"thinkingmachines/inkling-2-small:free": 131072,
+}
+
+// commandCodeNoThinkingModels is the set of catalog models whose
+// reasoningEfforts is null/empty in command-code@1.96.1. The official CLI's
+// registry reports supportsThinking=false for them, and createModelClient
+// then omits reasoning_effort from the /v1/generate params entirely.
+var commandCodeNoThinkingModels = map[string]bool{
+	"MiniMaxAI/MiniMax-M2.5":              true,
+	"MiniMaxAI/MiniMax-M2.7":              true,
+	"Qwen/Qwen3.6-Max-Preview":            true,
+	"Qwen/Qwen3.6-Plus":                   true,
+	"Qwen/Qwen3.7-Flash":                  true,
+	"Qwen/Qwen3.7-Max":                    true,
+	"Qwen/Qwen3.7-Plus":                   true,
+	"claude-haiku-4-5-20251001":           true,
+	"inclusionai/ling-3.1-flash:free":     true,
+	"meituan/LongCat-2.0":                 true,
+	"meituan/LongCat-2.0:free":            true,
+	"minimax/minimax-m2.7-free":           true,
+	"moonshotai/Kimi-K2.5":                true,
+	"moonshotai/Kimi-K2.6":                true,
+	"moonshotai/Kimi-K2.7-Code":           true,
+	"moonshotai/Kimi-K2.7-Code-Highspeed": true,
+	"nvidia/nemotron-3-ultra-550b-a55b":   true,
+	"ornith/ornith-1.5-122b":              true,
+	"ornith/ornith-1.5-122b:free":         true,
+	"poolside/laguna-s-2.1-free":          true,
+	"recursive/flint-v1.0:free":           true,
+	"recursive/flint-v1.1:free":           true,
+	"stealth/pixel-canary":                true,
+	"stealth/space-bunny-alpha":           true,
+	"stealth/tinsel-alpha:free":           true,
+	"stepfun/Step-3.5-Flash":              true,
+	"stepfun/Step-3.7-Flash":              true,
+	"tencent/Hy3":                         true,
+	"tencent/hy3-paid":                    true,
+	"thinkingmachines/inkling":            true,
+	"thinkingmachines/inkling-small":      true,
+	"xiaomi/mimo-v2.5":                    true,
+	"xiaomi/mimo-v2.5-pro":                true,
+	"zai-org/GLM-5":                       true,
+	"zai-org/GLM-5.1":                     true,
+	"zai-org/GLM-5.2-Fast":                true,
+}
+
+// commandCodeTextOnlyModels is the set of catalog models whose
+// inputModalities do not include "image" in command-code@1.96.1. For these
+// models the official CLI strips image blocks before posting to
+// /v1/generate (stripImages in createModelClient), replacing the images in
+// the last image-bearing user message with numbered text markers.
+var commandCodeTextOnlyModels = map[string]bool{
+	"MiniMaxAI/MiniMax-M2.5":               true,
+	"MiniMaxAI/MiniMax-M2.7":               true,
+	"Qwen/Qwen3.6-Max-Preview":             true,
+	"Qwen/Qwen3.7-Max":                     true,
+	"amazon/ergo-1.0":                      true,
+	"deepseek/deepseek-v4-flash":           true,
+	"deepseek/deepseek-v4-flash-fast":      true,
+	"deepseek/deepseek-v4-pro":             true,
+	"inclusionai/ling-3.1-flash":           true,
+	"inclusionai/ling-3.1-flash-1019":      true,
+	"inclusionai/ling-3.1-flash-1019:free": true,
+	"inclusionai/ling-3.1-flash:free":      true,
+	"meituan/LongCat-2.0":                  true,
+	"meituan/LongCat-2.0:free":             true,
+	"minimax/minimax-m2.7-free":            true,
+	"nvidia/nemotron-3-ultra-550b-a55b":    true,
+	"poolside/laguna-s-2.1-free":           true,
+	"recursive/flint-v1.0:free":            true,
+	"recursive/flint-v1.1:free":            true,
+	"reflection/beam-contributor:free":     true,
+	"reflection/beam:free":                 true,
+	"stealth/glyph-cluster:free":           true,
+	"stepfun/Step-3.5-Flash":               true,
+	"tencent/Hy3":                          true,
+	"tencent/hy3-paid":                     true,
+	"tencent/hy4-preview":                  true,
+	"xiaomi/mimo-v2.5-pro":                 true,
+	"zai-org/GLM-5":                        true,
+	"zai-org/GLM-5.1":                      true,
+	"zai-org/GLM-5.2":                      true,
+	"zai-org/GLM-5.2-Fast":                 true,
+	"zai-org/GLM-5.3":                      true,
+}
+
 // commandCodeOffEffort returns "off" when the model advertises an "off"
 // reasoning effort in the catalog, and "" otherwise (the effort is omitted).
 func commandCodeOffEffort(model string) string {
@@ -904,7 +1170,9 @@ var ccDateSuffixRegex = regexp.MustCompile(`[-@]\d{8}$`)
 //  3. a case-insensitive lookup in the known-id catalog restores the catalog's
 //     exact casing;
 //  4. only when the id is still unknown is an 8-digit date suffix ([-@]\d{8}$)
-//     stripped, then steps 2-3 are retried.
+//     stripped, then steps 2-3 are retried; if the stripped id is still
+//     unknown the original id is kept (resolveKnownCatalogModel returns
+//     undefined and canonicalizeModelId falls back to e.model).
 //
 // Step 3 matters for ids whose tail looks like a date but is part of the model
 // version, e.g. "claude-sonnet-5-5" and "claude-opus-5-5": stripping first would
@@ -935,7 +1203,9 @@ func canonicalizeCommandCodeModel(model string) string {
 	if known, ok := findKnownCommandCodeModel(base); ok {
 		return known
 	}
-	// Unknown id: fall back to the CLI's 8-digit date-suffix stripping.
+	// Unknown id: fall back to the CLI's 8-digit date-suffix stripping. The
+	// stripped form is only used when it resolves to a known id; otherwise
+	// the original id is preserved (canonicalizeModelId's ?? e.model).
 	if stripped := ccDateSuffixRegex.ReplaceAllString(base, ""); stripped != "" && stripped != base {
 		if repl, ok := commandCodeDeprecatedModels[strings.ToLower(stripped)]; ok {
 			return repl
@@ -945,7 +1215,6 @@ func canonicalizeCommandCodeModel(model string) string {
 		if known, ok := findKnownCommandCodeModel(stripped); ok {
 			return known
 		}
-		return stripped
 	}
 	return base
 }
@@ -963,6 +1232,11 @@ var commandCodeKnownModels = sync.OnceValue(func() map[string]string {
 		if id := strings.TrimSpace(info.ID); id != "" {
 			set[strings.ToLower(id)] = id
 		}
+	}
+	// Hidden catalog ids are not advertised, but the CLI's findCatalogModel
+	// searches the full catalog, so their casing is resolved here too.
+	for id := range commandCodeHiddenModels {
+		set[strings.ToLower(id)] = id
 	}
 	return set
 })
@@ -992,6 +1266,9 @@ var commandCodeModelMaxTokens = sync.OnceValue(func() map[string]int {
 		if id := strings.TrimSpace(info.ID); id != "" {
 			set[id] = info.MaxCompletionTokens
 		}
+	}
+	for id, cap := range commandCodeHiddenModelMaxTokens {
+		set[id] = cap
 	}
 	return set
 })
@@ -1319,6 +1596,86 @@ func commandCodeAssistantContent(msg ojson.Result, contentJSON string, pairedToo
 	return sb.String()
 }
 
+// ccTextOnlyImageOmitted mirrors gM in command-code@1.96.1: the placeholder
+// text the CLI substitutes when stripping images leaves a user message empty.
+const ccTextOnlyImageOmitted = "[image omitted: the active model is text-only]"
+
+// commandCodeVisionMarker mirrors hM in command-code@1.96.1: the numbered
+// text marker substituted for an image block in the last image-bearing user
+// message when the active model cannot view images.
+func commandCodeVisionMarker(index int) string {
+	return fmt.Sprintf("<attached_image index=\"%d\">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=%d to read the image; otherwise tell the user you cannot see images.\n</attached_image>", index, index)
+}
+
+// commandCodeStripImages mirrors stripImages in command-code@1.96.1
+// (createModelClient): when the canonical model is a known text-only catalog
+// model, image blocks are replaced in the converted wire messages. Images in
+// the last user message containing images become numbered vision markers;
+// images in earlier user messages are dropped, and a message left empty is
+// replaced with the text-only omission placeholder. Models that are unknown
+// or support images keep their messages untouched (the CLI's registry
+// reports supportsVision=true when the catalog has no modality entry).
+func commandCodeStripImages(model, messages string) string {
+	if !commandCodeTextOnlyModels[model] {
+		return messages
+	}
+	type wireMessage struct {
+		Role    string            `json:"role"`
+		Content []json.RawMessage `json:"content"`
+	}
+	var msgs []wireMessage
+	if err := json.Unmarshal([]byte(messages), &msgs); err != nil {
+		return messages
+	}
+	lastImageMsg := -1
+	for i, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		for _, block := range m.Content {
+			if ojson.GetBytes(block, "type").String() == "image" {
+				lastImageMsg = i
+				break
+			}
+		}
+	}
+	if lastImageMsg < 0 {
+		return messages
+	}
+	changed := false
+	for i := range msgs {
+		if msgs[i].Role != "user" {
+			continue
+		}
+		var out []json.RawMessage
+		imageIndex := 0
+		for _, block := range msgs[i].Content {
+			if ojson.GetBytes(block, "type").String() == "image" {
+				changed = true
+				if i == lastImageMsg {
+					imageIndex++
+					marker := fmt.Sprintf(`{"type":"text","text":%s}`, ccEncode(commandCodeVisionMarker(imageIndex)))
+					out = append(out, json.RawMessage(marker))
+				}
+				continue
+			}
+			out = append(out, block)
+		}
+		if len(out) == 0 {
+			out = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"type":"text","text":%s}`, ccEncode(ccTextOnlyImageOmitted)))}
+		}
+		msgs[i].Content = out
+	}
+	if !changed {
+		return messages
+	}
+	encoded, err := json.Marshal(msgs)
+	if err != nil {
+		return messages
+	}
+	return string(encoded)
+}
+
 func convertToolsForCC(translated []byte) string {
 	tools := ojson.GetBytes(translated, "tools")
 	if !tools.Exists() || !tools.IsArray() {
@@ -1481,24 +1838,93 @@ func buildCCFinishChunk(promptTokens, completionTokens, cachedTokens int64, fini
 	return []byte(fmt.Sprintf(`data: {"id":"chatcmpl-cc","object":"chat.completion.chunk","created":0,"model":"commandcode","choices":[{"index":0,"delta":{},"finish_reason":%s}]}`, ccEncode(finishReason)))
 }
 
+// commandCodeToolArguments mirrors coerceToolInput in command-code@1.96.1
+// (consumeStream): the tool-call event's input (input ?? args) is coerced to
+// a JSON object string. A single-element array unwraps to its element, any
+// other array becomes {}, a JSON-object string is kept, and anything else
+// (plain string, number, null, unparsable text) becomes {} — the CLI's
+// bare-string-root schema wrap is not replicated because the proxy stream
+// path does not resolve per-tool schemas. The legacy "arguments" field is
+// still honored as a last-resort fallback.
 func commandCodeToolArguments(line []byte) string {
 	for _, path := range []string{"input", "args", "arguments"} {
 		value := ojson.GetBytes(line, path)
-		if !value.Exists() {
+		if !value.Exists() || value.Type == ojson.Null {
 			continue
 		}
-		if value.Type == ojson.String {
-			raw := strings.TrimSpace(value.String())
-			if raw != "" {
-				return raw
-			}
-			return "{}"
-		}
-		if value.Raw != "" && value.Raw != "null" {
-			return value.Raw
-		}
+		return commandCodeCoerceToolInput(value)
 	}
 	return "{}"
+}
+
+func commandCodeCoerceToolInput(value ojson.Result) string {
+	if value.IsArray() {
+		items := value.Array()
+		if len(items) == 1 {
+			return commandCodeCoerceToolInput(items[0])
+		}
+		return "{}"
+	}
+	if value.IsObject() {
+		return value.Raw
+	}
+	if value.Type == ojson.String {
+		raw := strings.TrimSpace(value.String())
+		if raw == "" {
+			return "{}"
+		}
+		if parsed := ojson.Parse(raw); parsed.IsObject() {
+			return raw
+		}
+		// JSON scalars ("abc", 42, [...]) and unparsable text coerce to {}
+		// in the official CLI.
+		return "{}"
+	}
+	return "{}"
+}
+
+// commandCodeCacheWrite1h mirrors readCacheWriteTokens1h in
+// command-code@1.96.1: the provider-metadata event carries Anthropic
+// 1h-cache write tokens at
+// providerMetadata.anthropic.usage.cache_creation.ephemeral_1h_input_tokens.
+// Returns (tokens, true) when the event reports a finite non-negative count.
+func commandCodeCacheWrite1h(line []byte) (int64, bool) {
+	value := ojson.GetBytes(line, "providerMetadata.anthropic.usage.cache_creation.ephemeral_1h_input_tokens")
+	if !value.Exists() || value.Type != ojson.Number {
+		return 0, false
+	}
+	if n := value.Int(); n >= 0 {
+		return n, true
+	}
+	return 0, false
+}
+
+// commandCodeIsPauseTurn reports whether a "finish" stream event pauses the
+// turn, mirroring consumeStream in command-code@1.96.1: the effective reason
+// is rawFinishReason ?? finishReason, and the CLI re-posts the request
+// (up to ccMaxPauseContinuations times) instead of completing when it is
+// exactly "pause_turn".
+func commandCodeIsPauseTurn(line []byte) bool {
+	reason := ojson.GetBytes(line, "rawFinishReason").String()
+	if reason == "" {
+		reason = ojson.GetBytes(line, "finishReason").String()
+	}
+	return reason == "pause_turn"
+}
+
+// commandCodeAddCacheWrite1h folds one segment's 1h cache-write count into a
+// running total, mirroring addUsage3: the total is present when any segment
+// reported a value.
+func commandCodeAddCacheWrite1h(total *int64, segment int64, segmentSeen bool) *int64 {
+	if !segmentSeen {
+		return total
+	}
+	if total == nil {
+		v := segment
+		return &v
+	}
+	*total += segment
+	return total
 }
 
 // commandCodeCacheWriteTokens mirrors readCapturedCacheWriteTokens in
@@ -1586,15 +2012,26 @@ func mapCommandCodeFinishReason(reason string, sawToolCall bool) string {
 // explicitly aborted by the upstream ("abort" event).
 var errStreamAborted = errors.New("commandcode: stream aborted")
 
-// aggregateStreamToOpenAI consumes the line-delimited JSON event stream
-// emitted by /v1/generate and assembles a single OpenAI chat-completion
-// non-streaming response. This is used by Execute to translate a streaming
-// upstream reply into a non-streaming payload for callers that expect it.
-//
-// The returned finishReason is also surfaced via the OpenAI response's
-// "choices[0].finish_reason" field. The usage detail mirrors the data
-// reported by the upstream "finish" event.
-func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body io.Reader) ([]byte, usage.Detail, string, error) {
+// ccStreamSegment is one /v1/generate stream segment as consumed by
+// Execute: accumulated content parts, the segment usage detail, the mapped
+// finish reason, and whether the segment paused the turn (rawFinishReason
+// "pause_turn"), in which case Execute re-posts the request and merges the
+// next segment, mirroring createModelClient's continuation loop in
+// command-code@1.96.1.
+type ccStreamSegment struct {
+	text         string
+	reasoning    string
+	toolCalls    []map[string]any
+	detail       usage.Detail
+	finishReason string
+	pauseTurn    bool
+}
+
+// aggregateStreamSegment consumes one line-delimited JSON event stream
+// emitted by /v1/generate and returns its accumulated content parts. The
+// usage detail mirrors the data reported by the upstream "finish" event
+// (plus the separately captured cache-write counts).
+func (e *CommandCodeExecutor) aggregateStreamSegment(ctx context.Context, body io.Reader) (ccStreamSegment, error) {
 	var (
 		accText          strings.Builder
 		accReasoning     strings.Builder
@@ -1604,9 +2041,12 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 		cachedTokens     int64
 		cacheWriteTokens int64
 		capturedCacheWs  int64
+		cacheWrite1h     int64
+		cacheWrite1hSeen bool
 		finished         bool
 		sawToolCall      bool
 		finishReason     string
+		pauseTurn        bool
 		abortErr         error
 	)
 
@@ -1683,6 +2123,7 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 			// command-code@1.96.1: a refusal in either finishReason or
 			// rawFinishReason wins over the other mapping.
 			finishReason = commandCodeEventFinishReason(line, sawToolCall)
+			pauseTurn = commandCodeIsPauseTurn(line)
 
 		case "tool-result":
 			// Server-executed tool result; skip as non-assistant content.
@@ -1690,7 +2131,12 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 
 		case "provider-metadata":
 			// readCacheWriteTokens1h — Anthropic 1h-cache write tokens.
-			// Informational only — skip like the CLI.
+			// consumeStream keeps the last reported value for this segment and
+			// merges it into the segment usage.
+			if tokens, ok := commandCodeCacheWrite1h(line); ok {
+				cacheWrite1h = tokens
+				cacheWrite1hSeen = true
+			}
 			continue
 
 		case "cache-write-tokens":
@@ -1703,7 +2149,7 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 
 		case "error":
 			msg := parseCommandCodeStreamErrorMessage(line)
-			return nil, usage.Detail{}, "", fmt.Errorf("%s", msg)
+			return ccStreamSegment{}, fmt.Errorf("%s", msg)
 
 		case "abort":
 			abortErr = errStreamAborted
@@ -1714,10 +2160,10 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 	}
 
 	if errScan := scanner.Err(); errScan != nil {
-		return nil, usage.Detail{}, "", errScan
+		return ccStreamSegment{}, errScan
 	}
 	if abortErr != nil {
-		return nil, usage.Detail{}, "", abortErr
+		return ccStreamSegment{}, abortErr
 	}
 	if !finished {
 		log.Warnf("[commandcode] non-stream aggregate ended without finish event")
@@ -1734,12 +2180,28 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 	if detail.TotalTokens == 0 {
 		detail.TotalTokens = promptTokens + completionTokens
 	}
+	if cacheWrite1hSeen {
+		detail.CacheCreation1hTokens = &cacheWrite1h
+	}
 
+	return ccStreamSegment{
+		text:         accText.String(),
+		reasoning:    accReasoning.String(),
+		toolCalls:    toolCalls,
+		detail:       detail,
+		finishReason: finishReason,
+		pauseTurn:    pauseTurn,
+	}, nil
+}
+
+// buildCCAggregatedOpenAIJSON assembles the merged segment parts into a
+// single OpenAI chat-completion response for Execute's non-streaming path.
+func buildCCAggregatedOpenAIJSON(text, reasoning string, toolCalls []map[string]any, detail usage.Detail, finishReason string) ([]byte, error) {
 	message := map[string]any{
 		"role":    "assistant",
-		"content": accText.String(),
+		"content": text,
 	}
-	if reasoning := accReasoning.String(); reasoning != "" {
+	if reasoning != "" {
 		message["reasoning_content"] = reasoning
 	}
 	if len(toolCalls) > 0 {
@@ -1770,7 +2232,7 @@ func (e *CommandCodeExecutor) aggregateStreamToOpenAI(ctx context.Context, body 
 
 	encoded, errMarshal := json.Marshal(resp)
 	if errMarshal != nil {
-		return nil, detail, finishReason, fmt.Errorf("commandcode: marshal aggregated response: %w", errMarshal)
+		return nil, fmt.Errorf("commandcode: marshal aggregated response: %w", errMarshal)
 	}
-	return encoded, detail, finishReason, nil
+	return encoded, nil
 }

@@ -428,9 +428,13 @@ func upsertModelInfos(models []*ModelInfo, extras ...*ModelInfo) []*ModelInfo {
 }
 
 // GetCommandCodeModels returns the available model definitions for Command Code.
-// Synced from command-code@1.96.1 (npm): the embedded model catalog
-// (the known-id Set / reasoning-effort Map derived from it) plus the generated
-// knowledge reference dist/bundled/command-code-knowledge/reference/models.md.
+// Synced from the command-code@1.96.1 (npm) embedded model catalog, refreshed
+// against the CLI's remote effective catalog (catalogVersion a11fb20f…,
+// fetched 2026-12-10): the remote catalog adds meta/muse-ember-1.1,
+// meta/muse-ember-1.1:free and subquadratic/subq-savant-1.4:free and hides
+// stealth/tinsel-alpha:free. The generated knowledge reference
+// dist/bundled/command-code-knowledge/reference/models.md predates the
+// remote additions.
 //
 // IDs are the CLI canonical wire form used in /v1/generate params.model:
 // bare Anthropic/OpenAI names (claude-*, gpt-*), org/name for gateway models.
@@ -440,9 +444,10 @@ func upsertModelInfos(models []*ModelInfo, extras ...*ModelInfo) []*ModelInfo {
 // inclusionai/ling-3.1-flash-1019:free, ornith/ornith-1.5-122b:free,
 // xiaomi/mimo-v2.5, xiaomi/mimo-v2.5-pro, poolside/laguna-s-2.1-free,
 // reflection/beam:free, stepfun/Step-5-Preview,
-// thinkingmachines/inkling-2-small:free, recursive/flint-v1.0:free, and the
+// thinkingmachines/inkling-2-small:free, recursive/flint-v1.0:free, the
 // retired stealth preview models stealth/space-bunny-alpha,
-// stealth/pixel-canary, stealth/crouton-alpha) are omitted.
+// stealth/pixel-canary, stealth/crouton-alpha, and stealth/tinsel-alpha:free
+// (hidden by the remote effective catalog) are omitted.
 func GetCommandCodeModels() []*ModelInfo {
 	now := int64(1732752000)
 	ep := []string{"/chat/completions", "/responses"}
@@ -546,7 +551,8 @@ func GetCommandCodeModels() []*ModelInfo {
 		// The stealth preview models the CLI used to expose alongside these
 		// (space-bunny-alpha, pixel-canary, crouton-alpha) are hidden.
 		// cat-jam was dropped in 1.88.0; beam and laguna were hidden in 1.89.x.
-		// glyph-cluster remains, joined in 1.96.1 by tinsel-alpha and crux-alpha.
+		// glyph-cluster remains, joined in 1.96.1 by crux-alpha (tinsel-alpha
+		// was hidden again by the remote effective catalog).
 		cc("google/gemini-4-carbon", "Gemini 4 Carbon", "Google Gemini 4 Carbon via Command Code", 1000000),
 		cc("google/gemini-4-neon", "Gemini 4 Neon", "Google Gemini 4 Neon via Command Code", 1000000),
 		cc("google/gemini-4-argon", "Gemini 4 Argon", "Google Gemini 4 Argon via Command Code", 1000000),
@@ -571,7 +577,6 @@ func GetCommandCodeModels() []*ModelInfo {
 		ccCapped("inclusionai/ling-3.1-flash", "Ling 3.1 Flash", "InclusionAI Ling 3.1 Flash via Command Code", 262144, 32768),
 		ccCapped("inclusionai/ling-3.1-flash-1019", "Ling 3.1 Flash 1019", "InclusionAI Ling 3.1 Flash 1019 via Command Code", 1000000, 262144),
 		ccCapped("stealth/glyph-cluster:free", "Glyph Cluster", "Stealth Glyph Cluster (free) via Command Code", 256000, 256000),
-		cc("stealth/tinsel-alpha:free", "Tinsel Alpha", "Stealth Tinsel Alpha (free) via Command Code", 1048576),
 		cc("stealth/crux-alpha:free", "Crux Alpha", "Stealth Crux Alpha (free) via Command Code", 1048576),
 		cc("meta/muse-spark-1.1", "Muse Spark 1.1", "Meta Muse Spark 1.1 via Command Code", 1048576),
 		cc("meta/muse-spark-1.2", "Muse Spark 1.2", "Meta Muse Spark 1.2 via Command Code", 1048576),
@@ -581,11 +586,14 @@ func GetCommandCodeModels() []*ModelInfo {
 		cc("meta/muse-spark-open", "Muse Spark Open", "Meta Muse Spark Open via Command Code", 1048576),
 		cc("meta/muse-wonder-1.0", "Muse Wonder", "Meta Muse Wonder via Command Code", 1048576),
 		cc("meta/muse-ember", "Muse Ember", "Meta Muse Ember via Command Code", 1048576),
+		cc("meta/muse-ember-1.1", "Muse Ember 1.1", "Meta Muse Ember 1.1 via Command Code", 1048576),
+		cc("meta/muse-ember-1.1:free", "Muse Ember 1.1", "Meta Muse Ember 1.1 (free) via Command Code", 1048576),
 		cc("xai/grok-4.5", "Grok 4.5", "xAI Grok 4.5 via Command Code", 500000),
 		cc("xai/grok-4.6", "Grok 4.6", "xAI Grok 4.6 via Command Code", 500000),
 		cc("xai/grok-4.7", "Grok 4.7", "xAI Grok 4.7 via Command Code", 500000),
 		ccCapped("amazon/ergo-1.0", "Ergo 1.0", "Amazon Ergo 1.0 via Command Code", 1048576, 131072),
 		cc("subquadratic/subq-savant-1.4", "SubQ Savant 1.4", "Subquadratic SubQ Savant 1.4 via Command Code", 4194304),
+		cc("subquadratic/subq-savant-1.4:free", "SubQ Savant 1.4", "Subquadratic SubQ Savant 1.4 (free) via Command Code", 4194304),
 	}
 }
 

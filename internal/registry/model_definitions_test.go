@@ -516,7 +516,8 @@ func TestGetDevinModelsFallback(t *testing.T) {
 }
 
 // TestGetCommandCodeModelsCatalog pins the ids added by the
-// command-code@1.96.1 sync and the context windows the CLI catalog advertises.
+// command-code@1.96.1 sync (plus the remote-effective-catalog additions) and
+// the context windows the CLI catalog advertises.
 func TestGetCommandCodeModelsCatalog(t *testing.T) {
 	models := GetCommandCodeModels()
 	if len(models) == 0 {
@@ -576,10 +577,14 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		"thinkingmachines/inkling-2-small",
 		"recursive/flint-v1.1:free",
 		"reflection/beam-contributor:free",
-		"stealth/tinsel-alpha:free",
 		"stealth/crux-alpha:free",
 		"amazon/ergo-1.0",
 		"subquadratic/subq-savant-1.4",
+		// Added by the remote effective catalog (fetched 2026-12-10); the
+		// 1.96.1 embedded catalog does not contain them yet.
+		"meta/muse-ember-1.1",
+		"meta/muse-ember-1.1:free",
+		"subquadratic/subq-savant-1.4:free",
 	} {
 		if byID[id] == nil {
 			t.Errorf("expected %s in GetCommandCodeModels()", id)
@@ -613,6 +618,9 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		"stepfun/Step-5-Preview",
 		"thinkingmachines/inkling-2-small:free",
 		"recursive/flint-v1.0:free",
+		// Hidden by the remote effective catalog (visible in the 1.96.1
+		// embedded catalog).
+		"stealth/tinsel-alpha:free",
 	} {
 		if byID[id] != nil {
 			t.Errorf("hidden model %s should not be in GetCommandCodeModels()", id)
@@ -644,10 +652,12 @@ func TestGetCommandCodeModelsCatalog(t *testing.T) {
 		"thinkingmachines/inkling-2-small":       1000000,
 		"recursive/flint-v1.1:free":              262144,
 		"reflection/beam-contributor:free":       1048576,
-		"stealth/tinsel-alpha:free":              1048576,
 		"stealth/crux-alpha:free":                1048576,
 		"amazon/ergo-1.0":                        1048576,
 		"subquadratic/subq-savant-1.4":           4194304,
+		"meta/muse-ember-1.1":                    1048576,
+		"meta/muse-ember-1.1:free":               1048576,
+		"subquadratic/subq-savant-1.4:free":      4194304,
 		"moonshotai/Kimi-K3.1-Pro":               1048576,
 	}
 	for id, want := range contexts {
