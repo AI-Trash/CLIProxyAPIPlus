@@ -2,9 +2,12 @@ package executor
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
@@ -538,7 +541,11 @@ func TestCommandCodeExecutor_buildRequestBody(t *testing.T) {
 			},
 		},
 		{
+			// Vision-capable model: the image block reaches the wire conversion.
+			// (The harness default deepseek/deepseek-v4-pro is text-only and now
+			// takes the stripImages path instead.)
 			name:      "multimodal image_url converted to command-code wire image format",
+			model:     "claude-sonnet-5",
 			payload:   `{"model":"test","messages":[{"role":"user","content":[{"type":"text","text":"describe this"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}],"stream":true}`,
 			srcFormat: "openai",
 			contains: []string{
@@ -551,6 +558,7 @@ func TestCommandCodeExecutor_buildRequestBody(t *testing.T) {
 		},
 		{
 			name:      "anthropic multimodal image converted to command-code wire image format",
+			model:     "claude-sonnet-5",
 			payload:   `{"model":"test","messages":[{"role":"user","content":[{"type":"text","text":"describe this"},{"type":"image","source":{"type":"base64","media_type":"image/webp","data":"UklGRg=="}}]}],"stream":true}`,
 			srcFormat: "openai",
 			contains: []string{
@@ -1286,5 +1294,294 @@ func TestCommandCodeEventFinishReason(t *testing.T) {
 				t.Errorf("commandCodeEventFinishReason = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCanonicalizeCommandCodeModel_UnknownIDs(t *testing.T) {
+	tests := []struct{ in, want string }{
+		// canonicalizeModelId falls back to the original id when the
+		// date-stripped form is still unknown (command-code@1.96.1).
+		{"unknown-model-20250101", "unknown-model-20250101"},
+		{"acme/model-x@20250101", "acme/model-x@20250101"},
+		{"claude-sonnet-4-6-20260215", "claude-sonnet-4-6"},
+		// Hidden catalog ids resolve case-insensitively like findCatalogModel.
+		{"XIAOMI/MIMO-V2.5-PRO", "xiaomi/mimo-v2.5-pro"},
+		{"TENCENT/HY3", "tencent/Hy3"},
+		{"STEALTH/TINSEL-ALPHA:FREE", "stealth/tinsel-alpha:free"},
+		// Remote-effective-catalog additions (muse-ember-1.1 family).
+		{"Meta/Muse-Ember-1.1:Free", "meta/muse-ember-1.1:free"},
+		{"meta/muse-ember-1.1", "meta/muse-ember-1.1"},
+		{"subquadratic/subq-savant-1.4:free", "subquadratic/subq-savant-1.4:free"},
+	}
+	for _, tt := range tests {
+		if got := canonicalizeCommandCodeModel(tt.in); got != tt.want {
+			t.Errorf("canonicalizeCommandCodeModel(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+	// Hidden catalog caps participate in the max_tokens clamp.
+	if got := clampCommandCodeMaxTokens("poolside/laguna-s-2.1-free", 100000); got != 32768 {
+		t.Errorf("clampCommandCodeMaxTokens(hidden laguna) = %d, want 32768", got)
+	}
+}
+
+func TestCommandCodeExecutor_buildRequestBody_TextOnlyStripsImages(t *testing.T) {
+	exec := NewCommandCodeExecutor(&config.Config{})
+	// deepseek/deepseek-v4-pro is text-only in the 1.96.1 catalog: the CLI
+	// strips images (stripImages), marking images in the last image-bearing
+	// user message and omitting images from earlier user messages.
+	req := cliproxyexecutor.Request{
+		Model:   "deepseek/deepseek-v4-pro",
+		Payload: []byte(`{"model":"deepseek/deepseek-v4-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUFBQQ=="}}]},{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,QkJCQg=="}}]}],"stream":true}`),
+	}
+	opts := cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FromString("openai")}
+	body := string(exec.buildRequestBody(req, opts, nil))
+	if strings.Contains(body, `"type":"image"`) || strings.Contains(body, "QUFBQQ") || strings.Contains(body, "QkJCQg") {
+		t.Errorf("text-only model body still carries image blocks:\n%s", body)
+	}
+	if !strings.Contains(body, "attached_image index=") {
+		t.Errorf("missing vision marker for last user message:\n%s", body)
+	}
+	if !strings.Contains(body, "[image omitted: the active model is text-only]") {
+		t.Errorf("missing omission placeholder for earlier user message:\n%s", body)
+	}
+	if !strings.Contains(body, `"text":"look"`) {
+		t.Errorf("text block lost:\n%s", body)
+	}
+}
+
+func TestCommandCodeExecutor_buildRequestBody_NoThinkingModelOmitsEffort(t *testing.T) {
+	exec := NewCommandCodeExecutor(&config.Config{})
+	// moonshotai/Kimi-K2.6 has null reasoningEfforts in the 1.96.1 catalog;
+	// the CLI supportsThinking gate omits reasoning_effort entirely.
+	for _, tc := range []struct{ name, model, payload string }{
+		{"body effort", "moonshotai/Kimi-K2.6", `{"model":"moonshotai/Kimi-K2.6","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","stream":true}`},
+		{"suffix effort", "moonshotai/Kimi-K2.6(high)", `{"model":"moonshotai/Kimi-K2.6(high)","messages":[{"role":"user","content":"hi"}],"stream":true}`},
+	} {
+		req := cliproxyexecutor.Request{Model: tc.model, Payload: []byte(tc.payload)}
+		opts := cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FromString("openai")}
+		body := string(exec.buildRequestBody(req, opts, nil))
+		if strings.Contains(body, "reasoning_effort") {
+			t.Errorf("%s: reasoning_effort leaked for no-thinking model:\n%s", tc.name, body)
+		}
+	}
+}
+
+func TestCommandCodeToolArguments(t *testing.T) {
+	// command-code@1.96.1 coerceToolInput semantics for the tool-call event
+	// input (input ?? args).
+	tests := []struct{ name, line, want string }{
+		{"object input", `{"type":"tool-call","input":{"path":"."}}`, `{"path":"."}`},
+		{"json object string input", `{"type":"tool-call","input":"{\"a\":1}"}`, `{"a":1}`},
+		{"plain string input coerces to empty", `{"type":"tool-call","input":"hello"}`, `{}`},
+		{"single element array unwraps", `{"type":"tool-call","input":[{"a":1}]}`, `{"a":1}`},
+		{"multi element array coerces to empty", `{"type":"tool-call","input":[{"a":1},{"b":2}]}`, `{}`},
+		{"number input coerces to empty", `{"type":"tool-call","input":42}`, `{}`},
+		{"null input falls back to args", `{"type":"tool-call","input":null,"args":{"b":2}}`, `{"b":2}`},
+		{"args object", `{"type":"tool-call","args":{"b":2}}`, `{"b":2}`},
+		{"missing input", `{"type":"tool-call"}`, `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := commandCodeToolArguments([]byte(tt.line)); got != tt.want {
+				t.Errorf("commandCodeToolArguments = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCommandCodeExecutor_aggregateStreamSegment_CacheWrite1h(t *testing.T) {
+	exec := NewCommandCodeExecutor(&config.Config{})
+	stream := `{"type":"provider-metadata","providerMetadata":{"anthropic":{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":7}}}}}` + "\n" +
+		`{"type":"text-delta","text":"hi"}` + "\n" +
+		`{"type":"finish","finishReason":"end_turn","totalUsage":{"inputTokens":10,"outputTokens":5,"inputTokenDetails":{"cacheReadTokens":4,"cacheWriteTokens":2}}}` + "\n"
+	seg, err := exec.aggregateStreamSegment(context.Background(), strings.NewReader(stream))
+	if err != nil {
+		t.Fatalf("aggregateStreamSegment failed: %v", err)
+	}
+	if seg.detail.CacheCreation1hTokens == nil || *seg.detail.CacheCreation1hTokens != 7 {
+		t.Errorf("CacheCreation1hTokens = %v, want 7", seg.detail.CacheCreation1hTokens)
+	}
+	if seg.detail.CacheCreationTokens != 2 {
+		t.Errorf("CacheCreationTokens = %d, want 2", seg.detail.CacheCreationTokens)
+	}
+	if seg.pauseTurn {
+		t.Error("pauseTurn = true, want false")
+	}
+}
+
+func TestCommandCodeExecutor_ExecuteStream_PauseTurnContinuation(t *testing.T) {
+	// command-code@1.96.1 createModelClient: a segment finishing with
+	// rawFinishReason "pause_turn" is continued by re-posting the same
+	// request; content and usage accumulate across segments.
+	var mu sync.Mutex
+	var bodies []string
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/generate" {
+			// Ignore the background fingerprint record fired by ExecuteStream.
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		bodyBytes, _ := io.ReadAll(r.Body)
+		n := requests.Add(1)
+		mu.Lock()
+		bodies = append(bodies, string(bodyBytes))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			w.Write([]byte(`{"type":"text-delta","text":"Hello "}` + "\n"))
+			w.Write([]byte(`{"type":"finish","rawFinishReason":"pause_turn","totalUsage":{"inputTokens":10,"outputTokens":5,"inputTokenDetails":{"cacheReadTokens":2}}}` + "\n"))
+			return
+		}
+		w.Write([]byte(`{"type":"text-delta","text":"world"}` + "\n"))
+		w.Write([]byte(`{"type":"finish","finishReason":"end_turn","totalUsage":{"inputTokens":3,"outputTokens":4,"inputTokenDetails":{"cacheReadTokens":1}}}` + "\n"))
+	}))
+	defer upstream.Close()
+
+	exec := NewCommandCodeExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{
+		ID:         "test-auth",
+		Provider:   "commandcode",
+		Metadata:   map[string]any{"api_key": "test-key", "base_url": upstream.URL},
+		Attributes: map[string]string{"base_url": upstream.URL},
+	}
+	req := cliproxyexecutor.Request{
+		Model:   "deepseek/deepseek-v4-pro",
+		Payload: []byte(`{"model":"deepseek/deepseek-v4-pro","messages":[{"role":"user","content":"hi"}],"stream":true}`),
+	}
+	opts := cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FromString("openai"), OriginalRequest: req.Payload}
+
+	result, err := exec.ExecuteStream(context.Background(), auth, req, opts)
+	if err != nil {
+		t.Fatalf("ExecuteStream failed: %v", err)
+	}
+	var chunks []string
+	for ch := range result.Chunks {
+		if ch.Err != nil {
+			t.Fatalf("stream error: %v", ch.Err)
+		}
+		if ch.Payload != nil {
+			chunks = append(chunks, string(ch.Payload))
+		}
+	}
+	joined := strings.Join(chunks, "\n")
+	if !strings.Contains(joined, `"content":"Hello "`) || !strings.Contains(joined, `"content":"world"`) {
+		t.Errorf("missing text from either segment:\n%s", joined)
+	}
+	if got := strings.Count(joined, `"finish_reason":"stop"`); got != 1 {
+		t.Errorf("finish chunks = %d, want exactly 1:\n%s", got, joined)
+	}
+	if !strings.Contains(joined, `"prompt_tokens":13`) || !strings.Contains(joined, `"completion_tokens":9`) {
+		t.Errorf("usage not accumulated across segments:\n%s", joined)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("upstream requests = %d, want 2", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || bodies[0] != bodies[1] {
+		t.Errorf("continuation did not re-post the identical body: %q", bodies)
+	}
+}
+
+func TestCommandCodeExecutor_Execute_PauseTurnContinuation(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/generate" {
+			// Ignore the background fingerprint record fired by ExecuteStream.
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		n := requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			w.Write([]byte(`{"type":"text-delta","text":"Hello "}` + "\n"))
+			w.Write([]byte(`{"type":"finish","rawFinishReason":"pause_turn","totalUsage":{"inputTokens":10,"outputTokens":5}}}` + "\n"))
+			return
+		}
+		w.Write([]byte(`{"type":"text-delta","text":"world"}` + "\n"))
+		w.Write([]byte(`{"type":"finish","finishReason":"end_turn","totalUsage":{"inputTokens":3,"outputTokens":4}}}` + "\n"))
+	}))
+	defer upstream.Close()
+
+	exec := NewCommandCodeExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{
+		ID:         "test-auth",
+		Provider:   "commandcode",
+		Metadata:   map[string]any{"api_key": "test-key", "base_url": upstream.URL},
+		Attributes: map[string]string{"base_url": upstream.URL},
+	}
+	req := cliproxyexecutor.Request{
+		Model:   "deepseek/deepseek-v4-pro",
+		Payload: []byte(`{"model":"deepseek/deepseek-v4-pro","messages":[{"role":"user","content":"hi"}],"stream":true}`),
+	}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("openai"), OriginalRequest: req.Payload}
+
+	resp, err := exec.Execute(context.Background(), auth, req, opts)
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	out := string(resp.Payload)
+	if !strings.Contains(out, "Hello world") {
+		t.Errorf("merged content missing:\n%s", out)
+	}
+	if !strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Errorf("missing stop finish reason:\n%s", out)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("upstream requests = %d, want 2", got)
+	}
+}
+
+func TestCommandCodeExecutor_ExecuteStream_PauseTurnExhaustion(t *testing.T) {
+	// The continuation budget is ccMaxPauseContinuations (ms=5 in
+	// command-code@1.96.1): an always-pausing upstream is re-posted that many
+	// times, then the turn completes with the last segment.
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/generate" {
+			// Ignore the background fingerprint record fired by ExecuteStream.
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte(`{"type":"text-delta","text":"x"}` + "\n"))
+		w.Write([]byte(`{"type":"finish","rawFinishReason":"pause_turn","totalUsage":{"inputTokens":1,"outputTokens":1}}}` + "\n"))
+	}))
+	defer upstream.Close()
+
+	exec := NewCommandCodeExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{
+		ID:         "test-auth",
+		Provider:   "commandcode",
+		Metadata:   map[string]any{"api_key": "test-key", "base_url": upstream.URL},
+		Attributes: map[string]string{"base_url": upstream.URL},
+	}
+	req := cliproxyexecutor.Request{
+		Model:   "deepseek/deepseek-v4-pro",
+		Payload: []byte(`{"model":"deepseek/deepseek-v4-pro","messages":[{"role":"user","content":"hi"}],"stream":true}`),
+	}
+	opts := cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FromString("openai"), OriginalRequest: req.Payload}
+
+	result, err := exec.ExecuteStream(context.Background(), auth, req, opts)
+	if err != nil {
+		t.Fatalf("ExecuteStream failed: %v", err)
+	}
+	var chunks []string
+	for ch := range result.Chunks {
+		if ch.Err != nil {
+			t.Fatalf("stream error: %v", ch.Err)
+		}
+		if ch.Payload != nil {
+			chunks = append(chunks, string(ch.Payload))
+		}
+	}
+	joined := strings.Join(chunks, "\n")
+	if got := strings.Count(joined, `"finish_reason":"stop"`); got != 1 {
+		t.Errorf("finish chunks = %d, want exactly 1:\n%s", got, joined)
+	}
+	if got, want := requests.Load(), int32(1+ccMaxPauseContinuations); got != want {
+		t.Errorf("upstream requests = %d, want %d", got, want)
 	}
 }
