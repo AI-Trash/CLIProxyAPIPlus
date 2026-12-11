@@ -699,7 +699,12 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if modelQuotas := modelQuotaObservationPayload(auth.Provider, auth.ModelStates); len(modelQuotas) > 0 {
 		entry["model_quotas"] = modelQuotas
 	}
-	if pluginID := quota.pluginIDs[strings.ToLower(strings.TrimSpace(auth.Provider))]; pluginID != "" {
+	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	pluginID := quota.pluginIDs[provider]
+	if pluginID == "" && quota.v8 && provider == "commandcode" {
+		pluginID = commandCodeQuotaRouteID
+	}
+	if pluginID != "" {
 		entry["supports_quota"] = true
 		entry["quota_provider"] = auth.Provider
 		if quota.v8 {

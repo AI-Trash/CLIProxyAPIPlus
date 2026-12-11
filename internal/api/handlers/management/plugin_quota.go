@@ -271,6 +271,14 @@ func (h *Handler) fetchQuotaForPlugin(c *gin.Context, pluginID, authIndex string
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth not found"})
 		return
 	}
+	if c.GetBool(ConfigV8ContextKey) && pluginID == commandCodeQuotaRouteID {
+		if !strings.EqualFold(strings.TrimSpace(auth.Provider), "commandcode") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "command code quota unavailable for credential"})
+			return
+		}
+		h.serveCommandCodeQuota(c, auth, true)
+		return
+	}
 
 	h.mu.Lock()
 	host := h.pluginHost
